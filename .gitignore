@@ -1,0 +1,5 @@
+/target/
+*.pdb
+crash.log
+.DS_Store
+Thumbs.db

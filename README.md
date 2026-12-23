@@ -1,0 +1,56 @@
+# Razer Functional Control (`razer-func-ctrl`)
+
+A lightweight, native Windows Rust utility for controlling Razer peripheral hardware functions—without running Razer Synapse. Built with `eframe`/`egui`, `hidapi`, and direct Win32/COM APIs.
+
+## Features
+
+- **Ultra-lightweight tray startup (`--minimized`):** Applies saved hardware settings and parks in the Windows system tray at ~0% CPU and minimal RAM until you open the window.
+- **BlackWidow V3:**
+  - Hardware Game Mode (disables Windows key)
+  - Optional low-level keyboard hook to block `Alt+Tab` and `Alt+F4` while Game Mode is active
+  - USB polling rate selector (`125 Hz`, `500 Hz`, `1000 Hz`)
+- **Leviathan V2 X, Kraken Ultimate & Base Station V2 Chroma:**
+  - Quick default Windows playback output switcher (also available from the tray right-click menu)
+  - Per-device Windows volume and mute controls
+  - Leviathan V2 X hardware EQ presets (`Flat`, `Game`, `Movie`, `Music`, and a custom 10-band EQ from `-12 dB` to `+12 dB`)
+  - Leviathan V2 X idle timeout and power-saving mode
+- **Seiren V3 Mini:**
+  - Windows microphone gain / input level and mute controls, plus quick links to Windows Recording Properties
+- **Kiyo X:**
+  - DirectShow UVC hardware controls (Brightness, Contrast, Saturation, White Balance, Sharpness, Exposure, Focus, Zoom, etc.) with Auto/Manual toggles
+  - Save, apply, and delete custom camera profiles
+- **Optional Chroma RGB Control:**
+  - Starts **disabled** on every launch so it won't conflict with external RGB controllers (e.g., RGBJunkie / OpenRGB)
+  - Supports brightness and basic effects (`Off`, `Static`, `Breathing`, `Spectrum Cycle`, `Wave`, `Reactive`) when manually enabled
+- **Start with Windows:** Optional `HKCU\...\Run` autostart toggle (launches `--minimized`). Settings persist in `%APPDATA%\razer-func-ctrl\config.json`.
+
+## Supported Devices
+
+| Device | USB VID:PID |
+| --- | --- |
+| Razer BlackWidow V3 | `1532:024E` |
+| Razer Kraken Ultimate | `1532:0527` |
+| Razer Leviathan V2 X | `1532:054A` |
+| Razer Seiren V3 Mini | `1532:056A` |
+| Razer Kiyo X | `1532:0E06` |
+| Razer Base Station V2 Chroma | `1532:0F20` |
+
+## Building from Source (Windows)
+
+Requires the [Rust toolchain](https://rustup.rs/) (MSVC target).
+
+```powershell
+cargo build --release
+```
+
+The standalone executable will be output to `target\release\razer-func-ctrl.exe`.
+
+## Usage
+
+- Run `razer-func-ctrl.exe` normally to open the control window.
+- Run `razer-func-ctrl.exe --minimized` to apply saved settings and start silently in the system tray.
+- Minimizing the window hides it to the system tray; click the tray icon to restore it or right-click to switch audio outputs / exit.
+
+## License
+
+Licensed under the [MIT License](LICENSE).
