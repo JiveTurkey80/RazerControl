@@ -14,7 +14,7 @@ This project is licensed under the MIT license and is not officially endorsed by
 - **Leviathan V2 X, Kraken Ultimate & Base Station V2 Chroma:**
   - Quick default Windows playback output switcher (also available from the tray right-click menu)
   - Per-device Windows volume and mute controls
-  - Leviathan V2 X hardware EQ presets (`Flat`, `Game`, `Movie`, `Music`, and a custom 10-band EQ from `-12 dB` to `+12 dB`)
+  - Leviathan V2 X hardware EQ presets (`Flat`, `Game`, `Movie`, `Music`, and a custom 10-band EQ from `-10 dB` to `+10 dB`)
   - Leviathan V2 X idle timeout and power-saving mode
 - **Seiren V3 Mini:**
   - Windows microphone gain / input level and mute controls, plus quick links to Windows Recording Properties

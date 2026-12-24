@@ -70,6 +70,24 @@ pub struct EqCustomPreset {
     pub bands: [i8; 10],
 }
 
+pub const EQ_DB_MIN: i8 = -10;
+pub const EQ_DB_MAX: i8 = 10;
+
+/// Leviathan V2 X custom EQ is -10 dB to +10 dB. Flat is hardware level 5.
+pub fn clamp_eq_db(db: i8) -> i8 {
+    db.clamp(EQ_DB_MIN, EQ_DB_MAX)
+}
+
+pub fn eq_level(db: i8) -> u8 {
+    ((clamp_eq_db(db) as i16 + 10) / 2) as u8
+}
+
+pub fn clamp_eq_bands(bands: &mut [i8; 10]) {
+    for band in bands {
+        *band = clamp_eq_db(*band);
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -145,7 +163,12 @@ pub fn load_config() -> AppConfig {
     let Ok(bytes) = fs::read(&path) else {
         return AppConfig::default();
     };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    let mut cfg: AppConfig = serde_json::from_slice(&bytes).unwrap_or_default();
+    clamp_eq_bands(&mut cfg.custom_eq_db);
+    for preset in &mut cfg.eq_custom_presets {
+        clamp_eq_bands(&mut preset.bands);
+    }
+    cfg
 }
 
 pub fn save_config(cfg: &AppConfig) {

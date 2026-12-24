@@ -12,11 +12,11 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIcon, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, PostQuitMessage,
-    RegisterClassW, SetForegroundWindow, ShowWindow, TrackPopupMenu, TranslateMessage, HICON,
-    HMENU, HWND_MESSAGE, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, SW_HIDE, SW_RESTORE,
-    SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_COMMAND, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-    WM_RBUTTONUP, WM_USER, WNDCLASSW,
+    DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, IsWindowVisible,
+    PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow, TrackPopupMenu,
+    TranslateMessage, HICON, HMENU, HWND_MESSAGE, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    MSG, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_COMMAND,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_USER, WNDCLASSW,
 };
 use windows::core::w;
 
@@ -63,7 +63,29 @@ pub fn take_commands() -> Vec<TrayCommand> {
         .unwrap_or_default()
 }
 
+fn main_window_hidden() -> bool {
+    unsafe {
+        match FindWindowW(None, w!("RazerControl")) {
+            Ok(hwnd) if !hwnd.0.is_null() => !IsWindowVisible(hwnd).as_bool(),
+            _ => true,
+        }
+    }
+}
+
+fn apply_hidden_tray_command(command: &TrayCommand) {
+    match command {
+        TrayCommand::SetEq(preset) => crate::apply_tray_eq(*preset),
+        TrayCommand::LoadCustom(name) => crate::apply_tray_custom(name),
+        TrayCommand::RefreshDevices => {}
+    }
+}
+
 fn queue_command(command: TrayCommand) {
+    // Hidden windows do not run the egui frame loop, so equalizer choices would
+    // otherwise wait until the window is opened again.
+    if main_window_hidden() {
+        apply_hidden_tray_command(&command);
+    }
     if let Ok(mut cmds) = tray_commands().lock() {
         cmds.push(command);
     }
@@ -74,6 +96,38 @@ fn queue_command(command: TrayCommand) {
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Win32 menus stay light unless the process opts in. Follow the Light, Dark,
+/// or System choice in Settings, including when that differs from Windows.
+fn apply_menu_theme(hwnd: HWND) {
+    let dark = crate::theme::Theme::current().dark;
+    unsafe {
+        use windows::core::PCSTR;
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
+
+        let Ok(module) = LoadLibraryA(PCSTR(b"uxtheme.dll\0".as_ptr())) else {
+            return;
+        };
+        if let Some(set_mode) = GetProcAddress(module, PCSTR(135usize as *const u8)) {
+            let set_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set_mode);
+            // 2 = ForceDark, 3 = ForceLight.
+            set_mode(if dark { 2 } else { 3 });
+        }
+        if let Some(allow_window) = GetProcAddress(module, PCSTR(133usize as *const u8)) {
+            let allow_window: unsafe extern "system" fn(HWND, i32) -> i32 =
+                std::mem::transmute(allow_window);
+            allow_window(hwnd, if dark { 1 } else { 0 });
+        }
+        if let Some(refresh) = GetProcAddress(module, PCSTR(104usize as *const u8)) {
+            let refresh: unsafe extern "system" fn() = std::mem::transmute(refresh);
+            refresh();
+        }
+        if let Some(flush) = GetProcAddress(module, PCSTR(136usize as *const u8)) {
+            let flush: unsafe extern "system" fn() = std::mem::transmute(flush);
+            flush();
+        }
+    }
 }
 
 fn output_label(friendly: &str) -> String {
@@ -303,10 +357,22 @@ unsafe extern "system" fn tray_wnd_proc(
                             if let Ok(mut slot) = tray_customs().lock() {
                                 *slot = names.clone();
                             }
+                            let selected = if cfg.eq_preset == EqPreset::Custom {
+                                cfg.eq_custom_presets
+                                    .iter()
+                                    .position(|preset| preset.bands == cfg.custom_eq_db)
+                            } else {
+                                None
+                            };
                             for (i, name) in names.iter().enumerate() {
+                                let checked = if selected == Some(i) {
+                                    MF_CHECKED
+                                } else {
+                                    Default::default()
+                                };
                                 append_item(
                                     eq_menu,
-                                    MF_STRING,
+                                    MF_STRING | checked,
                                     ID_TRAY_CUSTOM_BASE + i,
                                     name,
                                     &mut keep,
@@ -332,6 +398,7 @@ unsafe extern "system" fn tray_wnd_proc(
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 let _ = SetForegroundWindow(hwnd);
+                apply_menu_theme(hwnd);
                 let _ = TrackPopupMenu(
                     menu,
                     TPM_LEFTALIGN | TPM_BOTTOMALIGN,

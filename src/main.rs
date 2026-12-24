@@ -231,6 +231,43 @@ fn eq_byte(p: EqPreset) -> u8 {
     }
 }
 
+fn custom_eq_args_from(bands: [i8; 10]) -> [u8; 11] {
+    let mut args = [0u8; 11];
+    for (i, &db) in bands.iter().enumerate() {
+        args[1 + i] = config::eq_level(db);
+    }
+    args
+}
+
+/// Apply a tray equalizer choice even while the main window is hidden.
+pub(crate) fn apply_tray_eq(preset: EqPreset) {
+    let mut cfg = config::load_config();
+    cfg.eq_preset = preset;
+    config::save_config(&cfg);
+    let _ = send_leviathan_command(0x07, 0x08, 0x02, &[0x01, eq_byte(preset)]);
+    if preset == EqPreset::Custom {
+        let _ = send_custom_eq(custom_eq_args_from(cfg.custom_eq_db));
+    }
+}
+
+pub(crate) fn apply_tray_custom(name: &str) {
+    let mut cfg = config::load_config();
+    let Some(preset) = cfg
+        .eq_custom_presets
+        .iter()
+        .find(|preset| preset.name == name)
+        .cloned()
+    else {
+        return;
+    };
+    cfg.custom_eq_db = preset.bands;
+    config::clamp_eq_bands(&mut cfg.custom_eq_db);
+    cfg.eq_preset = EqPreset::Custom;
+    config::save_config(&cfg);
+    let _ = send_leviathan_command(0x07, 0x08, 0x02, &[0x01, eq_byte(EqPreset::Custom)]);
+    let _ = send_custom_eq(custom_eq_args_from(cfg.custom_eq_db));
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct DeviceStatus {
     blackwidow: bool,
@@ -481,11 +518,83 @@ fn poll_razer_response(
     }
 }
 
+struct EqJob {
+    args: [u8; 11],
+    reply: Option<Sender<Result<(), String>>>,
+}
+
+fn eq_errors() -> &'static Mutex<Vec<String>> {
+    static ERRORS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    ERRORS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn eq_jobs() -> &'static Sender<EqJob> {
+    static TX: OnceLock<Sender<EqJob>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<EqJob>();
+        thread::spawn(move || eq_worker(rx));
+        tx
+    })
+}
+
+fn run_eq_job(job: EqJob) {
+    let result = send_leviathan_command_wait(0x07, 0x08, 0x04, &job.args, false).map(|_| ());
+    if let Some(reply) = job.reply {
+        let _ = reply.send(result);
+    } else if let Err(e) = result {
+        if let Ok(mut errors) = eq_errors().lock() {
+            errors.push(e);
+        }
+    }
+}
+
+fn eq_worker(rx: Receiver<EqJob>) {
+    while let Ok(mut job) = rx.recv() {
+        loop {
+            match rx.try_recv() {
+                Ok(next) if job.reply.is_none() && next.reply.is_none() => job = next,
+                Ok(next) => {
+                    run_eq_job(job);
+                    job = next;
+                }
+                Err(_) => break,
+            }
+        }
+        run_eq_job(job);
+    }
+}
+
+fn queue_custom_eq(args: [u8; 11]) {
+    let _ = eq_jobs().send(EqJob { args, reply: None });
+}
+
+fn send_custom_eq(args: [u8; 11]) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel();
+    eq_jobs()
+        .send(EqJob {
+            args,
+            reply: Some(tx),
+        })
+        .map_err(|_| "Equalizer sender stopped".to_string())?;
+    rx.recv()
+        .map_err(|_| "Equalizer sender stopped".to_string())?
+}
+
 fn send_leviathan_command(
     report_id: u8,
     cmd_class: u8,
     cmd_id: u8,
     args: &[u8],
+) -> Result<[u8; 91], String> {
+    send_leviathan_command_wait(report_id, cmd_class, cmd_id, args, true)
+}
+
+fn send_leviathan_command_wait(
+    report_id: u8,
+    cmd_class: u8,
+    cmd_id: u8,
+    args: &[u8],
+    wait_for_reply: bool,
 ) -> Result<[u8; 91], String> {
     let mut guard = hid_api()
         .lock()
@@ -510,6 +619,9 @@ fn send_leviathan_command(
         let device = slot.as_ref().expect("Leviathan handle");
         match device.send_feature_report(&packet) {
             Ok(_) => {
+                if !wait_for_reply {
+                    return Ok([0u8; 91]);
+                }
                 if let Some(resp) = poll_razer_response(device, report_id, &mut last_err, 0) {
                     return Ok(resp);
                 }
@@ -727,7 +839,7 @@ impl RazerControlApp {
                 let mut args = [0u8; 11];
                 args[0] = 0x00;
                 for (i, &db) in self.custom_eq_db.iter().enumerate() {
-                    args[1 + i] = (db + 12).clamp(0, 24) as u8;
+                    args[1 + i] = config::eq_level(db);
                 }
                 self.exec_cmd(
                     "Startup Leviathan Custom EQ",
@@ -954,6 +1066,20 @@ impl RazerControlApp {
         }
     }
 
+    fn modal_default_pressed(ctx: &egui::Context, id: &'static str) -> bool {
+        let key = egui::Id::new(id);
+        let ready = ctx.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+        if !ready {
+            ctx.data_mut(|data| data.insert_temp(key, true));
+            return false;
+        }
+        ctx.input(|input| input.key_pressed(egui::Key::Enter))
+    }
+
+    fn modal_default_reset(ctx: &egui::Context, id: &'static str) {
+        ctx.data_mut(|data| data.remove::<bool>(egui::Id::new(id)));
+    }
+
     fn show_eq_delete_confirm(&mut self, ctx: &egui::Context) {
         let Some(name) = self.eq_delete_name.clone() else {
             return;
@@ -990,14 +1116,17 @@ impl RazerControlApp {
                         "Delete this custom equalizer preset.",
                     )
                     .clicked()
+                        || Self::modal_default_pressed(ui.ctx(), "eq_delete_enter")
                     {
                         confirm = true;
                     }
                 });
             });
-        if cancel || !open {
+        if cancel || !open || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.eq_delete_name = None;
+            Self::modal_default_reset(ctx, "eq_delete_enter");
         } else if confirm {
+            Self::modal_default_reset(ctx, "eq_delete_enter");
             if let Some(i) = self
                 .eq_custom_presets
                 .iter()
@@ -1050,17 +1179,20 @@ impl RazerControlApp {
                         "Replace this custom equalizer preset with the current bands.",
                     )
                     .clicked()
+                        || Self::modal_default_pressed(ui.ctx(), "eq_overwrite_enter")
                     {
                         confirm = true;
                     }
                 });
             });
-        if cancel || !open {
+        if cancel || !open || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.eq_overwrite_name = None;
+            Self::modal_default_reset(ctx, "eq_overwrite_enter");
         } else if confirm {
             self.write_custom_eq_preset(&name);
             self.new_eq_preset_name = name;
             self.eq_overwrite_name = None;
+            Self::modal_default_reset(ctx, "eq_overwrite_enter");
         }
     }
 
@@ -1074,7 +1206,7 @@ impl RazerControlApp {
             return;
         };
         for (band, saved) in self.custom_eq_db.iter_mut().zip(preset.bands) {
-            *band = saved.clamp(-12, 12);
+            *band = config::clamp_eq_db(saved);
         }
         self.eq_preset = EqPreset::Custom;
         self.new_eq_preset_name = preset.name.clone();
@@ -1082,6 +1214,22 @@ impl RazerControlApp {
         self.apply_custom_eq();
         self.save_cfg();
         self.add_log(format!("Loaded custom EQ preset '{}'.", preset.name));
+    }
+
+    fn request_save_custom_eq_preset(&mut self) {
+        let name = self.new_eq_preset_name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        if self
+            .eq_custom_presets
+            .iter()
+            .any(|preset| preset.name == name)
+        {
+            self.eq_overwrite_name = Some(name);
+        } else {
+            self.write_custom_eq_preset(&name);
+        }
     }
 
     fn write_custom_eq_preset(&mut self, name: &str) {
@@ -1163,21 +1311,33 @@ impl RazerControlApp {
         );
     }
 
-    fn apply_custom_eq(&mut self) {
+    fn custom_eq_args(&self) -> [u8; 11] {
         let mut args = [0u8; 11];
         args[0] = 0x00;
         for (i, &db) in self.custom_eq_db.iter().enumerate() {
-            args[1 + i] = (db + 12).clamp(0, 24) as u8;
+            args[1 + i] = config::eq_level(db);
         }
-        self.exec_cmd(
-            "Leviathan Custom 10-Band EQ",
-            PID_LEVIATHAN_V2X,
-            0,
-            0x07,
-            0x08,
-            0x04,
-            &args,
-        );
+        args
+    }
+
+    fn apply_custom_eq_live(&mut self) {
+        queue_custom_eq(self.custom_eq_args());
+    }
+
+    fn apply_custom_eq(&mut self) {
+        match send_custom_eq(self.custom_eq_args()) {
+            Ok(()) => self.add_log("Leviathan Custom 10-Band EQ -> OK".to_string()),
+            Err(e) => self.add_log(format!("Leviathan Custom 10-Band EQ -> ERR: {e}")),
+        }
+    }
+
+    fn take_eq_errors(&mut self) {
+        let Ok(mut errors) = eq_errors().lock() else {
+            return;
+        };
+        for err in errors.drain(..) {
+            self.add_log(format!("Leviathan Custom 10-Band EQ -> ERR: {err}"));
+        }
     }
 
     fn apply_soundbar_power(&mut self) {
@@ -1283,6 +1443,7 @@ impl eframe::App for RazerControlApp {
 
         self.theme_watch.poll(ctx, &mut self.theme);
         self.poll_about_fetch(ctx);
+        self.take_eq_errors();
         self.handle_tray_commands();
         self.show_eq_delete_confirm(ctx);
         self.show_eq_overwrite_confirm(ctx);
@@ -1856,17 +2017,20 @@ impl RazerControlApp {
         if self.eq_preset == EqPreset::Custom {
             ui.add_space(6.0);
             inset_group(ui, theme, |ui| {
-                ui.label("Custom 10-Band Equalizer (-12 dB to +12 dB)");
+                ui.label("Custom 10-Band Equalizer (-10 dB to +10 dB)");
                 ui.add_space(6.0);
-                if graphic_eq(
+                let eq_edit = graphic_eq(
                     ui,
                     theme,
                     "leviathan_graphic_eq",
                     &mut self.custom_eq_db,
                     &EQ_BAND_LABELS,
                     self.eq_link_nearby,
-                ) {
-                    self.apply_custom_eq();
+                );
+                if eq_edit.changed {
+                    self.apply_custom_eq_live();
+                }
+                if eq_edit.finished {
                     self.save_cfg();
                 }
                 ui.add_space(4.0);
@@ -1912,33 +2076,24 @@ impl RazerControlApp {
                 ui.add_space(10.0);
                 field_label(ui, theme, ICON_SAVE_AS, "Custom Presets");
                 ui.horizontal(|ui| {
-                    text_field(
+                    let name_edit = text_field(
                         ui,
                         &mut self.new_eq_preset_name,
                         "Preset name (e.g. Night)",
-                        "Type a name for the current custom equalizer.",
+                        "Type a name for the current custom equalizer. Press Enter to save it.",
                     );
-                    if primary_button(
+                    let enter_save = name_edit.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let save_clicked = primary_button(
                         ui,
                         theme,
                         ICON_SAVE,
                         "Save Preset",
                         "Save the current custom equalizer under this name. Saving over an existing name asks first.",
                     )
-                    .clicked()
-                    {
-                        let name = self.new_eq_preset_name.trim().to_string();
-                        if !name.is_empty() {
-                            if self
-                                .eq_custom_presets
-                                .iter()
-                                .any(|preset| preset.name == name)
-                            {
-                                self.eq_overwrite_name = Some(name);
-                            } else {
-                                self.write_custom_eq_preset(&name);
-                            }
-                        }
+                    .clicked();
+                    if save_clicked || enter_save {
+                        self.request_save_custom_eq_preset();
                     }
                 });
 
@@ -2914,7 +3069,11 @@ impl RazerControlApp {
                             .and_then(|bytes| {
                                 serde_json::from_slice::<AppConfig>(&bytes).map_err(|e| e.to_string())
                             }) {
-                            Ok(cfg) => {
+                            Ok(mut cfg) => {
+                                config::clamp_eq_bands(&mut cfg.custom_eq_db);
+                                for preset in &mut cfg.eq_custom_presets {
+                                    config::clamp_eq_bands(&mut preset.bands);
+                                }
                                 config::save_config(&cfg);
                                 self.game_mode = cfg.game_mode;
                                 self.disable_alt_tab = cfg.disable_alt_tab;

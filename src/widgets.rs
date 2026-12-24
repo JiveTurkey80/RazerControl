@@ -884,7 +884,8 @@ struct EqDrag {
 
 fn eq_from_y(y: f32, track_top: f32, track_h: f32) -> i8 {
     let t = (1.0 - ((y - track_top) / track_h.max(1.0))).clamp(0.0, 1.0);
-    ((t * 24.0) - 12.0).round().clamp(-12.0, 12.0) as i8
+    let db = ((t * 20.0) - 10.0).round().clamp(-10.0, 10.0) as i8;
+    crate::config::clamp_eq_db(db)
 }
 
 fn nearby_weight(dist: usize) -> f32 {
@@ -902,8 +903,16 @@ fn short_eq_label(label: &str) -> String {
         .replace(" Hz", "")
 }
 
+/// One edit of the graphic equalizer.
+#[derive(Clone, Copy, Default)]
+pub struct EqEdit {
+    /// A band value changed on this frame.
+    pub changed: bool,
+    /// The drag or click that changed the curve has ended.
+    pub finished: bool,
+}
+
 /// Horizontal graphic EQ: one vertical fader per band, with a dB scale.
-/// Returns true when a change should be applied.
 pub fn graphic_eq(
     ui: &mut Ui,
     theme: Theme,
@@ -911,10 +920,10 @@ pub fn graphic_eq(
     bands: &mut [i8],
     labels: &[&str],
     link_nearby: bool,
-) -> bool {
+) -> EqEdit {
     let count = bands.len().min(labels.len());
     if count == 0 {
-        return false;
+        return EqEdit::default();
     }
 
     let width = ui.available_width().max(220.0);
@@ -934,8 +943,8 @@ pub fn graphic_eq(
     let use_short = band_w < 44.0;
 
     let painter = ui.painter();
-    for (db, text) in [(12, "+12"), (6, "+6"), (0, "0"), (-6, "-6"), (-12, "-12")] {
-        let t = (12 - db) as f32 / 24.0;
+    for (db, text) in [(10, "+10"), (5, "+5"), (0, "0"), (-5, "-5"), (-10, "-10")] {
+        let t = (10 - db) as f32 / 20.0;
         let y = track_top + track_h * t;
         let galley = painter.layout_no_wrap(
             format!("{text} dB"),
@@ -955,8 +964,9 @@ pub fn graphic_eq(
     }
 
     let drag_id = ui.id().with(id).with("drag");
-    let mut committed = false;
+    let mut edit = EqEdit::default();
     let mut drag = ui.data(|d| d.get_temp::<EqDrag>(drag_id));
+    let before = bands[..count].to_vec();
 
     for i in 0..count {
         let cx = bands_left + band_w * (i as f32 + 0.5);
@@ -968,7 +978,7 @@ pub fn graphic_eq(
 
         if response.double_clicked() {
             bands[i] = 0;
-            committed = true;
+            edit.finished = true;
         } else if response.drag_started() {
             drag = Some(EqDrag {
                 band: i,
@@ -993,7 +1003,9 @@ pub fn graphic_eq(
                             continue;
                         }
                         let base = start.get(j).copied().unwrap_or(*band) as f32;
-                        *band = (base + delta as f32 * weight).round().clamp(-12.0, 12.0) as i8;
+                        *band = crate::config::clamp_eq_db(
+                            (base + delta as f32 * weight).round().clamp(-10.0, 10.0) as i8,
+                        );
                     }
                 } else {
                     bands[i] = next;
@@ -1002,11 +1014,11 @@ pub fn graphic_eq(
         }
 
         if response.drag_stopped() || (response.clicked() && !response.dragged()) {
-            committed = true;
+            edit.finished = true;
         }
 
-        let db = bands[i].clamp(-12, 12);
-        let t = (12 - db) as f32 / 24.0;
+        let db = crate::config::clamp_eq_db(bands[i]);
+        let t = (10 - db) as f32 / 20.0;
         let thumb_y = track_top + track_h * t;
         let zero_y = track_top + track_h * 0.5;
         let track = Rect::from_center_size(Pos2::new(cx, (track_top + track_bottom) * 0.5), Vec2::new(3.0, track_h));
@@ -1066,7 +1078,7 @@ pub fn graphic_eq(
         let _ = tip(
             response,
             &format!(
-                "Set the {} band from -12 dB to +12 dB. Double-click to return it to 0 dB.",
+                "Set the {} band from -10 dB to +10 dB. Double-click to return it to 0 dB.",
                 labels[i]
             ),
         );
@@ -1075,11 +1087,12 @@ pub fn graphic_eq(
     if let Some(state) = drag {
         ui.data_mut(|d| d.insert_temp(drag_id, state));
     }
-    if committed {
+    edit.changed = bands[..count] != before;
+    if edit.finished {
         ui.data_mut(|d| d.remove::<EqDrag>(drag_id));
     }
 
-    committed
+    edit
 }
 
 pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str, tooltip: &str) -> Response {
