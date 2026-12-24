@@ -1,4 +1,8 @@
-# RazerControl (`razer-func-ctrl`)
+<p align="left">
+  <img src="assets/icon.png" width="72" alt="RazerControl logo">
+</p>
+
+# RazerControl
 
 A lightweight, native Windows Rust utility for controlling Razer peripheral hardware functions without running Razer Synapse. Built with `eframe`/`egui`, `hidapi`, and direct Win32/COM APIs.
 
@@ -24,7 +28,7 @@ This project is licensed under the MIT license and is not officially endorsed by
 - **Optional Chroma RGB Control:**
   - Starts **disabled** on every launch so it won't conflict with external RGB controllers (e.g., RGBJunkie / OpenRGB)
   - Supports brightness and basic effects (`Off`, `Static`, `Breathing`, `Spectrum Cycle`, `Wave`, `Reactive`) when manually enabled
-- **Start with Windows:** Optional `HKCU\...\Run` autostart toggle (launches `--minimized`). Settings persist in `%APPDATA%\razer-func-ctrl\config.json`.
+- **Start with Windows:** Optional `HKCU\...\Run` autostart toggle (launches `--minimized`). Settings persist in `%APPDATA%\RazerControl\config.json` (automatically migrated from `%APPDATA%\razer-func-ctrl\config.json` if present).
 - **Missing device preview:** In a debug build, Settings can show pages for devices that are not connected. Those pages stay marked not found, and their controls do not send hardware commands. Release builds hide this option and ignore it.
 
 ## Supported Devices
@@ -46,12 +50,12 @@ Requires the [Rust toolchain](https://rustup.rs/) (MSVC target).
 cargo build --release
 ```
 
-The standalone executable will be output to `target\release\razer-func-ctrl.exe`.
+The standalone executable will be output to `target\release\RazerControl.exe`.
 
 ## Usage
 
-- Run `razer-func-ctrl.exe` normally to open the control window.
-- Run `razer-func-ctrl.exe --minimized` to apply saved settings and start silently in the system tray.
+- Run `RazerControl.exe` normally to open the control window.
+- Run `RazerControl.exe --minimized` to apply saved settings and start silently in the system tray.
 - Minimizing the window hides it to the system tray; click the tray icon to restore it or right-click to switch audio outputs / exit.
 
 ## License

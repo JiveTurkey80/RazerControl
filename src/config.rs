@@ -155,6 +155,11 @@ impl Default for AppConfig {
 
 pub fn config_path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(appdata).join("RazerControl").join("config.json"))
+}
+
+fn legacy_config_path() -> Option<PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
     Some(PathBuf::from(appdata).join("razer-func-ctrl").join("config.json"))
 }
 
@@ -162,13 +167,25 @@ pub fn load_config() -> AppConfig {
     let Some(path) = config_path() else {
         return AppConfig::default();
     };
-    let Ok(bytes) = fs::read(&path) else {
-        return AppConfig::default();
+    let (bytes, migrated) = match fs::read(&path) {
+        Ok(b) => (b, false),
+        Err(_) => {
+            let Some(legacy) = legacy_config_path() else {
+                return AppConfig::default();
+            };
+            let Ok(b) = fs::read(&legacy) else {
+                return AppConfig::default();
+            };
+            (b, true)
+        }
     };
     let mut cfg: AppConfig = serde_json::from_slice(&bytes).unwrap_or_default();
     clamp_eq_bands(&mut cfg.custom_eq_db);
     for preset in &mut cfg.eq_custom_presets {
         clamp_eq_bands(&mut preset.bands);
+    }
+    if migrated {
+        save_config(&cfg);
     }
     cfg
 }
@@ -186,7 +203,8 @@ pub fn save_config(cfg: &AppConfig) {
 }
 
 const RUN_SUBKEY: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE_NAME: windows::core::PCWSTR = w!("RazerFuncCtrl");
+const RUN_VALUE_NAME: windows::core::PCWSTR = w!("RazerControl");
+const LEGACY_RUN_VALUE_NAME: windows::core::PCWSTR = w!("RazerFuncCtrl");
 
 pub fn is_autostart_enabled() -> bool {
     unsafe {
@@ -207,6 +225,7 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
             .ok()
             .map_err(|e| format!("Registry open failed: {e}"))?;
 
+        let _ = RegDeleteValueW(hkey, LEGACY_RUN_VALUE_NAME);
         let res = if enabled {
             let exe = std::env::current_exe()
                 .map_err(|e| format!("current_exe failed: {e}"))?;

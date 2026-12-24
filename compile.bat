@@ -103,35 +103,35 @@ if !BUILD_EXIT! neq 0 goto build_failed
 goto build_done
 
 :kill_app
-echo Stopping running Razer Functional Control...
+echo Stopping running RazerControl...
 call :app_running
 if errorlevel 1 (
-    echo No running Razer Functional Control process.
+    echo No running RazerControl process.
     exit /b 0
 )
 
-taskkill /F /IM razer-func-ctrl.exe /T >nul 2>&1
+taskkill /F /IM RazerControl.exe /T >nul 2>&1
 ping -n 2 127.0.0.1 >nul
 
 call :app_running
 if errorlevel 1 (
-    echo Stopped Razer Functional Control.
+    echo Stopped RazerControl.
     exit /b 0
 )
 
-echo Could not close Razer Functional Control. Close it from the tray, then run compile.bat again.
+echo Could not close RazerControl. Close it from the tray, then run compile.bat again.
 exit /b 1
 
 :app_running
-tasklist /FI "IMAGENAME eq razer-func-ctrl.exe" | find /I "razer-func-ctrl.exe" >nul
+tasklist /FI "IMAGENAME eq RazerControl.exe" | find /I "RazerControl.exe" >nul
 if not errorlevel 1 exit /b 0
 exit /b 1
 
 :resolve_exes
 if defined RFC_RELEASE (
-    set "EXE=%~dp0target\release\razer-func-ctrl.exe"
+    set "EXE=%~dp0target\release\RazerControl.exe"
 ) else (
-    set "EXE=%~dp0target\debug\razer-func-ctrl.exe"
+    set "EXE=%~dp0target\debug\RazerControl.exe"
 )
 exit /b 0
 
@@ -143,13 +143,13 @@ if not exist "!EXE!" (
     set "BUILD_EXIT=1"
     exit /b 1
 )
-start "Razer Functional Control" /D "%~dp0" "!EXE!"
+start "RazerControl" /D "%~dp0" "!EXE!"
 if errorlevel 1 (
-    echo Could not start Razer Functional Control.
+    echo Could not start RazerControl.
     set "BUILD_EXIT=1"
     exit /b 1
 )
-echo Razer Functional Control is running. Close the window or use the tray icon to quit.
+echo RazerControl is running. Close the window or use the tray icon to quit.
 set "BUILD_EXIT=0"
 exit /b 0
 
@@ -161,7 +161,7 @@ set "BUILD_EXIT=!errorlevel!"
 if !BUILD_EXIT! equ 0 exit /b 0
 echo.
 echo Build failed ^(exit !BUILD_EXIT!^). Cleaning stale objects and retrying once...
-call cargo clean -p razer-func-ctrl
+call cargo clean -p razer-control
 call !RFC_CARGO_BUILD!
 set "BUILD_EXIT=!errorlevel!"
 exit /b !BUILD_EXIT!

@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).Path
 Set-Location -LiteralPath $ProjectRoot
 
-$exe = Join-Path $ProjectRoot 'target\debug\razer-func-ctrl.exe'
+$exe = Join-Path $ProjectRoot 'target\debug\RazerControl.exe'
 $watchExt = @('.rs', '.toml', '.png', '.ico')
 
 function Test-ReloadPath {
@@ -24,12 +24,12 @@ function Test-ReloadPath {
 }
 
 function Stop-App {
-    Get-Process -Name 'razer-func-ctrl' -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-Process -Name 'RazerControl' -ErrorAction SilentlyContinue | ForEach-Object {
         try { Stop-Process -Id $_.Id -Force -ErrorAction Stop } catch {}
     }
     $deadline = [datetime]::UtcNow.AddSeconds(4)
     while ([datetime]::UtcNow -lt $deadline) {
-        if (-not (Get-Process -Name 'razer-func-ctrl' -ErrorAction SilentlyContinue)) { return }
+        if (-not (Get-Process -Name 'RazerControl' -ErrorAction SilentlyContinue)) { return }
         Start-Sleep -Milliseconds 150
     }
 }
@@ -57,7 +57,7 @@ function Invoke-Rebuild {
         return
     }
     if (Start-App) {
-        Write-Host 'Razer Functional Control restarted with the new build.'
+        Write-Host 'RazerControl restarted with the new build.'
     }
 }
 

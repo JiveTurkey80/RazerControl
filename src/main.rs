@@ -44,8 +44,8 @@ const PID_BASE_STATION_V2: u16 = 0x0F20;
 
 const TXID: u8 = 0x1F;
 const APP_TITLE: &str = "RazerControl";
-const REPO_SLUG: &str = "JiveTurkey80/razer-func-ctrl";
-const REPO_URL: &str = "https://github.com/JiveTurkey80/razer-func-ctrl";
+const REPO_SLUG: &str = "JiveTurkey80/RazerControl";
+const REPO_URL: &str = "https://github.com/JiveTurkey80/RazerControl";
 const RAZER_NOTICE: &str = "This app is not affiliated with Razer Inc. It is not officially endorsed by Razer, Inc.";
 
 // Most Razer HID commands use feature report id 0x00. Leviathan V2 X only
@@ -3446,9 +3446,9 @@ impl RazerControlApp {
         let update_status = self.about_update_status.clone();
         let checking_update = self.about_checking_update;
         let clone_url = if clone_ssh.get() {
-            "git@github.com:JiveTurkey80/razer-func-ctrl.git"
+            "git@github.com:JiveTurkey80/RazerControl.git"
         } else {
-            "https://github.com/JiveTurkey80/razer-func-ctrl.git"
+            "https://github.com/JiveTurkey80/RazerControl.git"
         };
         let check_updates = std::cell::Cell::new(false);
         let open_url = std::cell::RefCell::new(None::<(String, String)>);
@@ -3487,8 +3487,8 @@ impl RazerControlApp {
                                 ui,
                                 theme.accent_soft_strong,
                                 theme.accent,
-                                "V0.1.0",
-                                "RazerControl version 0.1.0.",
+                                concat!("V", env!("CARGO_PKG_VERSION")),
+                                concat!("RazerControl version ", env!("CARGO_PKG_VERSION"), "."),
                             );
                             about_pill(
                                 ui,
@@ -3784,9 +3784,9 @@ impl RazerControlApp {
                     });
                     ui.add_space(10.0);
                     let shown_clone = if clone_ssh.get() {
-                        "git@github.com:JiveTurkey80/razer-func-ctrl.git"
+                        "git@github.com:JiveTurkey80/RazerControl.git"
                     } else {
-                        "https://github.com/JiveTurkey80/razer-func-ctrl.git"
+                        "https://github.com/JiveTurkey80/RazerControl.git"
                     };
                     ui.horizontal(|ui| {
                         let copy_w = 78.0;
@@ -4135,7 +4135,7 @@ fn github_get(url: &str) -> Result<String, String> {
             "-H",
             "Accept: application/vnd.github+json",
             "-H",
-            "User-Agent: razer-func-ctrl",
+            "User-Agent: RazerControl",
             url,
         ])
         .output()
@@ -4151,7 +4151,7 @@ fn github_get_bytes(url: &str) -> Result<Vec<u8>, String> {
         .args([
             "-fsSL",
             "-H",
-            "User-Agent: razer-func-ctrl",
+            "User-Agent: RazerControl",
             url,
         ])
         .output()
@@ -4196,7 +4196,7 @@ fn fetch_latest_release() -> Result<Option<(String, String)>, String> {
             "-H",
             "Accept: application/vnd.github+json",
             "-H",
-            "User-Agent: razer-func-ctrl",
+            "User-Agent: RazerControl",
             &format!("https://api.github.com/repos/{REPO_SLUG}/releases/latest"),
         ])
         .output()
@@ -4342,10 +4342,10 @@ fn about_lib_row(
 
 fn main() -> eframe::Result<()> {
     let _single_instance_mutex = unsafe {
-        let handle = CreateMutexW(None, true, w!("Local\\RazerFuncCtrlSingleInstanceMutex"));
+        let handle = CreateMutexW(None, true, w!("Local\\RazerControlSingleInstanceMutex"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(tray_hwnd) =
-                FindWindowW(w!("RazerFuncCtrlTrayClass"), w!("RazerFuncCtrlTray"))
+                FindWindowW(w!("RazerControlTrayClass"), w!("RazerControlTray"))
             {
                 if !tray_hwnd.0.is_null() {
                     let _ = PostMessageW(
