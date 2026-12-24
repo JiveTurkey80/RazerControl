@@ -79,11 +79,20 @@ pub struct AppConfig {
 
     pub kiyo_presets: Vec<KiyoPreset>,
 
-    // Chroma preferences (control itself is always disabled on startup)
+    pub chroma_enabled: bool,
+    pub chroma_target: String,
     pub chroma_effect: ChromaEffect,
     pub chroma_color: [u8; 3],
     pub chroma_brightness: u8,
     pub chroma_wave_right: bool,
+
+    pub close_to_tray: bool,
+    pub theme_mode: String,
+    pub color_mode: String,
+    pub custom_accent: String,
+
+    pub log_collapsed: bool,
+    pub log_panel_height: f32,
 }
 
 impl Default for AppConfig {
@@ -98,15 +107,23 @@ impl Default for AppConfig {
             soundbar_idle_mins: 15,
             soundbar_power_saving: true,
             kiyo_presets: Vec::new(),
+            chroma_enabled: false,
+            chroma_target: "all".to_string(),
             chroma_effect: ChromaEffect::Static,
             chroma_color: [68, 214, 44],
             chroma_brightness: 100,
             chroma_wave_right: true,
+            close_to_tray: true,
+            theme_mode: "system".to_string(),
+            color_mode: "system".to_string(),
+            custom_accent: "#0078d4".to_string(),
+            log_collapsed: false,
+            log_panel_height: 148.0,
         }
     }
 }
 
-fn config_path() -> Option<PathBuf> {
+pub fn config_path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
     Some(PathBuf::from(appdata).join("razer-func-ctrl").join("config.json"))
 }
@@ -174,5 +191,66 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
 
         let _ = RegCloseKey(hkey);
         res
+    }
+}
+
+pub fn pick_config_file(save: bool) -> Option<PathBuf> {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, GetSaveFileNameW, OPENFILENAMEW, OFN_EXPLORER, OFN_FILEMUSTEXIST,
+        OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+    };
+
+    let mut file = vec![0u16; 1024];
+    let default_name: Vec<u16> = "razer-func-ctrl-config.json"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    if save {
+        file[..default_name.len()].copy_from_slice(&default_name);
+    }
+    let filter: Vec<u16> = "JSON files\0*.json\0All files\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = if save {
+        "Export Settings\0"
+    } else {
+        "Import Settings\0"
+    }
+    .encode_utf16()
+    .collect();
+    let def_ext: Vec<u16> = "json\0".encode_utf16().collect();
+
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        nFilterIndex: 1,
+        lpstrFile: PWSTR(file.as_mut_ptr()),
+        nMaxFile: file.len() as u32,
+        lpstrTitle: PCWSTR(title.as_ptr()),
+        lpstrDefExt: PCWSTR(def_ext.as_ptr()),
+        Flags: if save {
+            OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST
+        } else {
+            OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST
+        },
+        ..Default::default()
+    };
+
+    let ok = unsafe {
+        if save {
+            GetSaveFileNameW(&mut ofn).as_bool()
+        } else {
+            GetOpenFileNameW(&mut ofn).as_bool()
+        }
+    };
+    if !ok {
+        return None;
+    }
+    let len = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+    if len == 0 {
+        None
+    } else {
+        Some(PathBuf::from(String::from_utf16_lossy(&file[..len])))
     }
 }

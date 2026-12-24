@@ -1,5 +1,5 @@
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, EDataFlow, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
     DEVICE_STATE_ACTIVE,
@@ -138,6 +138,21 @@ pub fn set_endpoint_volume(name_substr: &str, flow: AudioFlow, volume_pct: f32) 
     }
 
     Ok(())
+}
+
+pub fn get_endpoint_peak(name_substr: &str, flow: AudioFlow) -> Result<f32, String> {
+    let Some(device) = find_endpoint(name_substr, flow)? else {
+        return Ok(0.0);
+    };
+
+    unsafe {
+        let meter: IAudioMeterInformation = device
+            .Activate(CLSCTX_ALL, None)
+            .map_err(|e| format!("Activate IAudioMeterInformation failed: {e}"))?;
+        meter
+            .GetPeakValue()
+            .map_err(|e| format!("GetPeakValue failed: {e}"))
+    }
 }
 
 pub fn set_endpoint_mute(name_substr: &str, flow: AudioFlow, muted: bool) -> Result<(), String> {
