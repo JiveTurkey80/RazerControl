@@ -1,6 +1,8 @@
-# Razer Functional Control (`razer-func-ctrl`)
+# RazerControl (`razer-func-ctrl`)
 
-A lightweight, native Windows Rust utility for controlling Razer peripheral hardware functions—without running Razer Synapse. Built with `eframe`/`egui`, `hidapi`, and direct Win32/COM APIs.
+A lightweight, native Windows Rust utility for controlling Razer peripheral hardware functions without running Razer Synapse. Built with `eframe`/`egui`, `hidapi`, and direct Win32/COM APIs.
+
+This project is licensed under the MIT license and is not officially endorsed by Razer, Inc. It is not affiliated with Razer Inc.
 
 ## Features
 
@@ -12,7 +14,7 @@ A lightweight, native Windows Rust utility for controlling Razer peripheral hard
 - **Leviathan V2 X, Kraken Ultimate & Base Station V2 Chroma:**
   - Quick default Windows playback output switcher (also available from the tray right-click menu)
   - Per-device Windows volume and mute controls
-  - Leviathan V2 X hardware EQ presets (`Flat`, `Game`, `Movie`, `Music`, and a custom 10-band EQ from `-12 dB` to `+12 dB`)
+  - Leviathan V2 X hardware EQ presets (`Flat`, `Game`, `Movie`, `Music`, and a custom 10-band EQ from `-10 dB` to `+10 dB`)
   - Leviathan V2 X idle timeout and power-saving mode
 - **Seiren V3 Mini:**
   - Windows microphone gain / input level and mute controls, plus quick links to Windows Recording Properties
@@ -23,6 +25,7 @@ A lightweight, native Windows Rust utility for controlling Razer peripheral hard
   - Starts **disabled** on every launch so it won't conflict with external RGB controllers (e.g., RGBJunkie / OpenRGB)
   - Supports brightness and basic effects (`Off`, `Static`, `Breathing`, `Spectrum Cycle`, `Wave`, `Reactive`) when manually enabled
 - **Start with Windows:** Optional `HKCU\...\Run` autostart toggle (launches `--minimized`). Settings persist in `%APPDATA%\razer-func-ctrl\config.json`.
+- **Missing device preview:** In a debug build, Settings can show pages for devices that are not connected. Those pages stay marked not found, and their controls do not send hardware commands. Release builds hide this option and ignore it.
 
 ## Supported Devices
 
@@ -54,3 +57,5 @@ The standalone executable will be output to `target\release\razer-func-ctrl.exe`
 ## License
 
 Licensed under the [MIT License](LICENSE).
+
+This project is not affiliated with Razer Inc. It is not officially endorsed by Razer, Inc.
