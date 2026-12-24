@@ -43,6 +43,7 @@ pub const ICON_HEADPHONES: char = '\u{e310}';
 pub const ICON_EQUALIZER: char = '\u{e01d}';
 pub const ICON_SEARCH: char = '\u{e8b6}';
 pub const ICON_ACCOUNT_TREE: char = '\u{e97a}';
+pub const ICON_PERSON: char = '\u{e7fd}';
 pub const ICON_LIST: char = '\u{e896}';
 pub const ICON_BRIGHTNESS_6: char = '\u{e3ab}';
 pub const ICON_WAVES: char = '\u{e176}';
@@ -1198,6 +1199,13 @@ pub fn person_link(
     } else {
         ui.painter()
             .circle_filled(avatar_rect.center(), 14.0, theme.surface_hover);
+        ui.painter().text(
+            avatar_rect.center(),
+            Align2::CENTER_CENTER,
+            ICON_PERSON,
+            icon_font(18.0),
+            theme.muted,
+        );
     }
     ui.painter().galley(
         Pos2::new(
