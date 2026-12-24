@@ -42,39 +42,20 @@ pub fn wait_until_open_requested() {
 }
 
 fn build_tray_icon_pixels() -> ([u8; 128], [u8; 32 * 32 * 4]) {
-    // 32x32 1-bpp AND mask (0 = use alpha/XOR)
+    // 32x32 1-bpp AND mask (0 = use the 32-bit alpha channel)
     let and_mask = [0u8; 128];
     let mut bgra = [0u8; 32 * 32 * 4];
-
-    for y in 0..32i32 {
-        for x in 0..32i32 {
-            let idx = ((y * 32 + x) * 4) as usize;
-            let dx = x - 16;
-            let dy = y - 16;
-            let dist2 = dx * dx + dy * dy;
-
-            // Dark circle with bright Razer green ring & center dot
-            let (b, g, r, a) = if dist2 <= 100 {
-                if dist2 >= 49 {
-                    (44, 214, 68, 255) // Razer green ring
-                } else if dist2 <= 16 {
-                    (44, 214, 68, 255) // Razer green core
-                } else {
-                    (24, 26, 28, 255) // Dark inner ring
-                }
-            } else if dist2 <= 196 {
-                (24, 26, 28, 255) // Dark outer badge
-            } else {
-                (0, 0, 0, 0) // Transparent corner
-            };
-
-            bgra[idx] = b;
-            bgra[idx + 1] = g;
-            bgra[idx + 2] = r;
-            bgra[idx + 3] = a;
-        }
+    let image = image::load_from_memory(include_bytes!("../assets/icon.png"))
+        .expect("Could not read assets/icon.png")
+        .into_rgba8();
+    let resized = image::imageops::resize(&image, 32, 32, image::imageops::FilterType::Lanczos3);
+    for (x, y, pixel) in resized.enumerate_pixels() {
+        let idx = ((y * 32 + x) * 4) as usize;
+        bgra[idx] = pixel[2];
+        bgra[idx + 1] = pixel[1];
+        bgra[idx + 2] = pixel[0];
+        bgra[idx + 3] = pixel[3];
     }
-
     (and_mask, bgra)
 }
 
@@ -92,7 +73,7 @@ fn restore_window() {
     // In eframe 0.29.1, calling request_redraw on an invisible HWND leaves winit stuck in
     // ControlFlow::Poll because Windows never sends WM_PAINT to hidden windows.
     unsafe {
-        if let Ok(app_hwnd) = FindWindowW(None, w!("Razer Functional Control (No RGB)")) {
+        if let Ok(app_hwnd) = FindWindowW(None, w!("RazerControl")) {
             if !app_hwnd.0.is_null() {
                 let _ = ShowWindow(app_hwnd, SW_SHOW);
                 let _ = ShowWindow(app_hwnd, SW_RESTORE);
@@ -114,7 +95,7 @@ pub fn hide_window_to_tray() {
     thread::spawn(|| {
         thread::sleep(Duration::from_millis(80));
         unsafe {
-            if let Ok(app_hwnd) = FindWindowW(None, w!("Razer Functional Control (No RGB)")) {
+            if let Ok(app_hwnd) = FindWindowW(None, w!("RazerControl")) {
                 if !app_hwnd.0.is_null() {
                     let _ = ShowWindow(app_hwnd, SW_HIDE);
                 }
@@ -163,7 +144,7 @@ unsafe extern "system" fn tray_wnd_proc(
                     menu,
                     MF_STRING,
                     ID_TRAY_SHOW,
-                    w!("Open Razer Functional Control"),
+                    w!("Open RazerControl"),
                 );
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
                 let _ = AppendMenuW(
@@ -278,7 +259,7 @@ pub fn init_tray() {
         nid.uCallbackMessage = WM_TRAY_ICON;
         nid.hIcon = hicon;
 
-        let tip: Vec<u16> = "Razer Functional Control"
+        let tip: Vec<u16> = "RazerControl"
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();

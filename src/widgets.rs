@@ -85,20 +85,13 @@ pub fn tip(response: Response, text: &str) -> Response {
     response.on_hover_text(text)
 }
 
-pub fn brand_mark(ui: &mut Ui, theme: Theme, size: f32, glyph_size: f32) {
+pub fn brand_mark(ui: &mut Ui, texture: &TextureHandle, size: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    ui.painter().rect(
+    ui.painter().image(
+        texture.id(),
         rect,
-        8.0,
-        theme.surface,
-        Stroke::new(1.0_f32, theme.border),
-    );
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        ICON_TUNE.to_string(),
-        icon_font(glyph_size),
-        theme.accent,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
     );
 }
 

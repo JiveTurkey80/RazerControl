@@ -39,7 +39,7 @@ const PID_KIYO_X: u16 = 0x0E06;
 const PID_BASE_STATION_V2: u16 = 0x0F20;
 
 const TXID: u8 = 0x1F;
-const APP_TITLE: &str = "Razer Functional Control (No RGB)";
+const APP_TITLE: &str = "RazerControl";
 const REPO_SLUG: &str = "JiveTurkey80/razer-func-ctrl";
 const REPO_URL: &str = "https://github.com/JiveTurkey80/razer-func-ctrl";
 const RAZER_NOTICE: &str = "This app is not affiliated with Razer Inc. It is not officially endorsed by Razer, Inc.";
@@ -308,6 +308,7 @@ struct RazerControlApp {
     about_fetch_started: bool,
     about_tx: Option<Sender<AboutEvent>>,
     about_rx: Option<Receiver<AboutEvent>>,
+    logo_tex: Option<egui::TextureHandle>,
     github_tex: Option<egui::TextureHandle>,
     ryan_tex: Option<egui::TextureHandle>,
     jose_tex: Option<egui::TextureHandle>,
@@ -392,6 +393,7 @@ impl Default for RazerControlApp {
             about_fetch_started: false,
             about_tx: None,
             about_rx: None,
+            logo_tex: None,
             github_tex: None,
             ryan_tex: None,
             jose_tex: None,
@@ -1100,6 +1102,8 @@ impl eframe::App for RazerControlApp {
             ctx.request_repaint_after(Duration::from_secs(2));
         }
         let theme = self.theme;
+        self.ensure_logo_texture(ctx);
+        let logo = self.logo_tex.clone();
 
         egui::SidePanel::left("sidebar")
             .exact_width(232.0)
@@ -1118,11 +1122,13 @@ impl eframe::App for RazerControlApp {
                     egui::Stroke::new(1.0_f32, theme.border),
                 );
                 ui.horizontal(|ui| {
-                    brand_mark(ui, theme, 32.0, 20.0);
+                    if let Some(logo) = logo.as_ref() {
+                        brand_mark(ui, logo, 32.0);
+                    }
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
                         ui.label(
-                            egui::RichText::new("Razer Control")
+                            egui::RichText::new("RazerControl")
                                 .font(egui::FontId::new(16.0, egui::FontFamily::Name("Bold".into())))
                                 .color(theme.text),
                         );
@@ -1381,7 +1387,7 @@ impl eframe::App for RazerControlApp {
                                 theme,
                                 ICON_CONTENT_COPY,
                                 "Copy System Info",
-                                "Copy the Razer Control version and this PC's config path.",
+                                "Copy the RazerControl version and this PC's config path.",
                             )
                             .clicked()
                             {
@@ -2429,13 +2435,6 @@ impl RazerControlApp {
                 _ => {}
             }
         });
-
-        ui.add_space(8.0);
-        note(
-            ui,
-            theme,
-            "Chroma control remembers whether it was on or off the last time you used the app.",
-        );
         });
     }
 
@@ -2452,7 +2451,7 @@ impl RazerControlApp {
 
     fn system_info_text(&self) -> String {
         format!(
-            "Razer Functional Control {}\nWindows\nConfig: {}",
+            "RazerControl {}\nWindows\nConfig: {}",
             env!("CARGO_PKG_VERSION"),
             config::config_path()
                 .map(|p| p.display().to_string())
@@ -2469,8 +2468,8 @@ impl RazerControlApp {
                     theme,
                     &mut self.autostart,
                     ICON_WINDOW,
-                    "Start Razer Control with Windows (minimized to tray)",
-                    "Launch Razer Control with Windows and keep it in the tray.",
+                    "Start RazerControl with Windows (minimized to tray)",
+                    "Launch RazerControl with Windows and keep it in the tray.",
                 ) {
                     match config::set_autostart(self.autostart) {
                         Ok(_) => self.add_log(format!(
@@ -2489,7 +2488,7 @@ impl RazerControlApp {
                     theme,
                     &mut self.close_to_tray,
                     ICON_DOCK_TO_BOTTOM,
-                    "Closing the window keeps Razer Control in the tray",
+                    "Closing the window keeps RazerControl in the tray",
                     "Hide to the tray when the window is closed, instead of quitting.",
                 ) {
                     self.save_cfg();
@@ -2582,7 +2581,7 @@ impl RazerControlApp {
             note(
                 ui,
                 theme,
-                "Back up your Razer Control settings so a fresh Windows install can restore them.",
+                "Back up your RazerControl settings so a fresh Windows install can restore them.",
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -2673,7 +2672,18 @@ impl RazerControlApp {
         });
     }
 
+    fn ensure_logo_texture(&mut self, ctx: &egui::Context) {
+        if self.logo_tex.is_none() {
+            self.logo_tex = Some(load_png_texture(
+                ctx,
+                "app-logo",
+                include_bytes!("../assets/icon.png"),
+            ));
+        }
+    }
+
     fn ensure_about_textures(&mut self, ctx: &egui::Context) {
+        self.ensure_logo_texture(ctx);
         if self.github_tex.is_none() {
             self.github_tex = Some(load_png_texture(
                 ctx,
@@ -2746,7 +2756,7 @@ impl RazerControlApp {
             return;
         }
         self.about_checking_update = true;
-        self.about_update_status = "Checking GitHub for a newer Razer Control".to_string();
+        self.about_update_status = "Checking GitHub for a newer RazerControl".to_string();
         let tx = self.about_sender();
         let ctx = ctx.clone();
         thread::spawn(move || {
@@ -2755,10 +2765,10 @@ impl RazerControlApp {
                     let latest = tag.trim_start_matches(['v', 'V']);
                     if version_newer(latest, env!("CARGO_PKG_VERSION")) {
                         let _ = Command::new("cmd").args(["/C", "start", "", &url]).spawn();
-                        format!("Razer Control {latest} is available. Opening the GitHub release.")
+                        format!("RazerControl {latest} is available. Opening the GitHub release.")
                     } else {
                         format!(
-                            "Razer Control {} is up to date.",
+                            "RazerControl {} is up to date.",
                             env!("CARGO_PKG_VERSION")
                         )
                     }
@@ -2775,6 +2785,7 @@ impl RazerControlApp {
         self.ensure_about_textures(ctx);
         self.start_about_fetch();
         let theme = self.theme;
+        let logo = self.logo_tex.clone();
         let github = self.github_tex.clone();
         let ryan = self.ryan_tex.clone();
         let jose = self.jose_tex.clone();
@@ -2801,13 +2812,14 @@ impl RazerControlApp {
                 ui.spacing_mut().item_spacing.x = 16.0;
                 let (icon_rect, _) =
                     ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
-                ui.painter().text(
-                    icon_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    ICON_TUNE.to_string(),
-                    egui::FontId::new(48.0, egui::FontFamily::Name("Icons".into())),
-                    theme.accent,
-                );
+                if let Some(logo) = logo.as_ref() {
+                    ui.painter().image(
+                        logo.id(),
+                        icon_rect,
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+                }
                 let actions_w = 168.0;
                 let copy_w = (ui.available_width() - actions_w - 16.0).max(220.0);
                 ui.allocate_ui_with_layout(
@@ -2816,7 +2828,7 @@ impl RazerControlApp {
                     |ui| {
                         ui.set_min_width(copy_w);
                         ui.label(
-                            egui::RichText::new("Razer Control")
+                            egui::RichText::new("RazerControl")
                                 .font(egui::FontId::new(22.0, egui::FontFamily::Name("Bold".into())))
                                 .color(theme.text),
                         );
@@ -2828,14 +2840,14 @@ impl RazerControlApp {
                                 theme.accent_soft_strong,
                                 theme.accent,
                                 "V0.1.0",
-                                "Razer Control version 0.1.0.",
+                                "RazerControl version 0.1.0.",
                             );
                             about_pill(
                                 ui,
                                 theme.success_soft,
                                 theme.success,
                                 "MIT",
-                                "Razer Control is released under the MIT license.",
+                                "RazerControl is released under the MIT license.",
                             );
                             about_pill(
                                 ui,
@@ -2891,7 +2903,7 @@ impl RazerControlApp {
                                     theme,
                                     ICON_REFRESH,
                                     update_label,
-                                    "Check GitHub for a newer Razer Control release.",
+                                    "Check GitHub for a newer RazerControl release.",
                                 )
                             })
                             .inner
@@ -2950,7 +2962,7 @@ impl RazerControlApp {
                             theme.success_soft,
                             theme.success,
                             "MIT",
-                            "Razer Control is released under the MIT license.",
+                            "RazerControl is released under the MIT license.",
                         );
                     },
                     |ui| {
@@ -3334,7 +3346,7 @@ fn page_title(tab: Tab) -> &'static str {
         Tab::Webcam => "Kiyo X",
         Tab::Chroma => "Chroma RGB",
         Tab::Settings => "Settings",
-        Tab::About => "About Razer Control",
+        Tab::About => "About RazerControl",
     }
 }
 
@@ -3428,6 +3440,17 @@ const ABOUT_LIBS: &[(&str, &str, &str, &str, &str)] = &[
     ),
 ];
 
+fn app_icon() -> egui::IconData {
+    let image = image::load_from_memory(include_bytes!("../assets/icon.png"))
+        .expect("Could not read assets/icon.png")
+        .into_rgba8();
+    egui::IconData {
+        rgba: image.as_raw().clone(),
+        width: image.width(),
+        height: image.height(),
+    }
+}
+
 fn load_png_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> egui::TextureHandle {
     let image = image::load_from_memory(bytes)
         .unwrap_or_else(|e| panic!("Could not read {name}: {e}"))
@@ -3505,7 +3528,7 @@ fn fetch_latest_release() -> Result<Option<(String, String)>, String> {
         return Err(format!("GitHub returned {}.", code.trim()));
     }
     let value: serde_json::Value =
-        serde_json::from_str(body).map_err(|e| format!("GitHub sent a release Razer Control could not read: {e}"))?;
+        serde_json::from_str(body).map_err(|e| format!("GitHub sent a release RazerControl could not read: {e}"))?;
     let tag = value
         .get("tag_name")
         .and_then(|v| v.as_str())
@@ -3652,7 +3675,7 @@ fn main() -> eframe::Result<()> {
             }
             if let Ok(hwnd) = FindWindowW(
                 None,
-                w!("Razer Functional Control (No RGB)"),
+                w!("RazerControl"),
             ) {
                 if !hwnd.0.is_null() {
                     let _ = ShowWindow(hwnd, SW_SHOW);
@@ -3690,6 +3713,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([980.0, 760.0])
             .with_min_inner_size([780.0, 520.0])
+            .with_icon(app_icon())
             .with_visible(true),
         ..Default::default()
     };

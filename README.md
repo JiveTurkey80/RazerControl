@@ -1,4 +1,4 @@
-# Razer Functional Control (`razer-func-ctrl`)
+# RazerControl (`razer-func-ctrl`)
 
 A lightweight, native Windows Rust utility for controlling Razer peripheral hardware functions without running Razer Synapse. Built with `eframe`/`egui`, `hidapi`, and direct Win32/COM APIs.
 

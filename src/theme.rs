@@ -16,7 +16,7 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
 
-const APP_TITLE: PCWSTR = w!("Razer Functional Control (No RGB)");
+const APP_TITLE: PCWSTR = w!("RazerControl");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
