@@ -1174,7 +1174,7 @@ pub fn sub_heading(ui: &mut Ui, theme: Theme, text: &str) {
 pub fn person_link(
     ui: &mut Ui,
     theme: Theme,
-    avatar: &TextureHandle,
+    avatar: Option<&TextureHandle>,
     name: &str,
     tooltip: &str,
 ) -> Response {
@@ -1191,9 +1191,14 @@ pub fn person_link(
         theme.text
     };
     let avatar_rect = Rect::from_min_size(rect.left_top(), Vec2::splat(28.0));
-    egui::Image::from_texture(SizedTexture::from_handle(avatar))
-        .rounding(14.0)
-        .paint_at(ui, avatar_rect);
+    if let Some(avatar) = avatar {
+        egui::Image::from_texture(SizedTexture::from_handle(avatar))
+            .rounding(14.0)
+            .paint_at(ui, avatar_rect);
+    } else {
+        ui.painter()
+            .circle_filled(avatar_rect.center(), 14.0, theme.surface_hover);
+    }
     ui.painter().galley(
         Pos2::new(
             rect.left() + 36.0,

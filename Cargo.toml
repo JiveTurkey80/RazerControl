@@ -10,7 +10,7 @@ eframe = "0.29"
 hidapi = "2.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [build-dependencies]
 winres = "0.1"

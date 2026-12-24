@@ -13,8 +13,10 @@ use config::{
 };
 use eframe::egui;
 use hidapi::{HidApi, HidDevice};
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -343,6 +345,7 @@ struct RazerControlApp {
     last_reactive_peak_log: Instant,
 
     close_to_tray: bool,
+    preview_missing_devices: bool,
     theme_mode: String,
     color_mode: String,
     custom_accent: [u8; 3],
@@ -362,8 +365,7 @@ struct RazerControlApp {
     about_rx: Option<Receiver<AboutEvent>>,
     logo_tex: Option<egui::TextureHandle>,
     github_tex: Option<egui::TextureHandle>,
-    ryan_tex: Option<egui::TextureHandle>,
-    jose_tex: Option<egui::TextureHandle>,
+    about_avatars: HashMap<String, egui::TextureHandle>,
     log_collapsed: bool,
     log_panel_height: f32,
     log_panel_dirty: bool,
@@ -375,6 +377,7 @@ enum AboutEvent {
         message: String,
         date: String,
     },
+    Avatar { login: String, bytes: Vec<u8> },
     Release(String),
 }
 
@@ -383,7 +386,7 @@ impl Default for RazerControlApp {
         let cfg = config::load_config();
         let theme = Theme::current();
         let mut app = Self {
-            active_tab: Tab::Keyboard,
+            active_tab: Tab::Audio,
             status: DeviceStatus::default(),
             log: vec![if cfg.chroma_enabled {
                 "Ready. Chroma RGB restored from the last session.".to_string()
@@ -432,6 +435,7 @@ impl Default for RazerControlApp {
             last_reactive_peak_log: Instant::now(),
 
             close_to_tray: cfg.close_to_tray,
+            preview_missing_devices: cfg.preview_missing_devices,
             theme_mode: cfg.theme_mode,
             color_mode: cfg.color_mode,
             custom_accent: theme::parse_accent(&cfg.custom_accent),
@@ -452,8 +456,7 @@ impl Default for RazerControlApp {
             about_rx: None,
             logo_tex: None,
             github_tex: None,
-            ryan_tex: None,
-            jose_tex: None,
+            about_avatars: HashMap::new(),
             log_collapsed: cfg.log_collapsed,
             log_panel_height: clamp_log_panel_height(cfg.log_panel_height),
             log_panel_dirty: false,
@@ -789,6 +792,7 @@ impl RazerControlApp {
             chroma_brightness: self.chroma_brightness,
             chroma_wave_right: self.chroma_wave_right,
             close_to_tray: self.close_to_tray,
+            preview_missing_devices: self.preview_missing_devices,
             theme_mode: self.theme_mode.clone(),
             color_mode: self.color_mode.clone(),
             custom_accent: theme::accent_hex(self.custom_accent),
@@ -909,15 +913,38 @@ impl RazerControlApp {
             Ok(st) => self.kiyo_x = st,
             Err(e) => self.add_log(format!("Kiyo X query error: {e}")),
         }
+        self.sync_preview_camera();
+    }
+
+    fn preview_active(&self) -> bool {
+        cfg!(debug_assertions) && self.preview_missing_devices
+    }
+
+    fn sync_preview_camera(&mut self) {
+        if self.kiyo_x.found {
+            return;
+        }
+        if self.preview_active() {
+            if self.kiyo_x.props.is_empty() {
+                self.kiyo_x.device_name = "Razer Kiyo X".to_string();
+                self.kiyo_x.props = win_camera::preview_kiyo_x_props();
+            }
+        } else {
+            self.kiyo_x = KiyoXState::default();
+        }
+    }
+
+    fn show_missing(&self, connected: bool) -> bool {
+        connected || self.preview_active()
     }
 
     fn tab_visible(&self, tab: Tab) -> bool {
         match tab {
-            Tab::Keyboard => self.status.blackwidow,
-            Tab::Audio => self.status.audio_any(),
-            Tab::Mic => self.status.seiren_v3_mini,
-            Tab::Webcam => self.status.kiyo_x,
-            Tab::Chroma => self.status.chroma_any(),
+            Tab::Keyboard => self.show_missing(self.status.blackwidow),
+            Tab::Audio => self.show_missing(self.status.audio_any()),
+            Tab::Mic => self.show_missing(self.status.seiren_v3_mini),
+            Tab::Webcam => self.show_missing(self.status.kiyo_x),
+            Tab::Chroma => self.show_missing(self.status.chroma_any()),
             Tab::Settings | Tab::About => true,
         }
     }
@@ -927,13 +954,13 @@ impl RazerControlApp {
             return page_subtitle(self.active_tab).to_string();
         }
         let mut names = Vec::new();
-        if self.status.leviathan {
+        if self.show_missing(self.status.leviathan) {
             names.push("Leviathan V2 X");
         }
-        if self.status.kraken {
+        if self.show_missing(self.status.kraken) {
             names.push("Kraken Ultimate");
         }
-        if self.status.base_station_v2 {
+        if self.show_missing(self.status.base_station_v2) {
             names.push("Base Station V2");
         }
         names.push("Windows output");
@@ -942,8 +969,8 @@ impl RazerControlApp {
 
     fn first_visible_tab(&self) -> Tab {
         for tab in [
-            Tab::Keyboard,
             Tab::Audio,
+            Tab::Keyboard,
             Tab::Mic,
             Tab::Webcam,
             Tab::Chroma,
@@ -957,11 +984,11 @@ impl RazerControlApp {
 
     fn chroma_target_visible(&self, target: ChromaTarget) -> bool {
         match target {
-            ChromaTarget::All => self.status.chroma_any(),
-            ChromaTarget::BlackWidow => self.status.blackwidow,
-            ChromaTarget::Leviathan => self.status.leviathan,
-            ChromaTarget::Kraken => self.status.kraken,
-            ChromaTarget::BaseStationV2 => self.status.base_station_v2,
+            ChromaTarget::All => self.show_missing(self.status.chroma_any()),
+            ChromaTarget::BlackWidow => self.show_missing(self.status.blackwidow),
+            ChromaTarget::Leviathan => self.show_missing(self.status.leviathan),
+            ChromaTarget::Kraken => self.show_missing(self.status.kraken),
+            ChromaTarget::BaseStationV2 => self.show_missing(self.status.base_station_v2),
         }
     }
 
@@ -1029,6 +1056,7 @@ impl RazerControlApp {
             close_leviathan_hid();
         }
         self.status = s;
+        self.sync_preview_camera();
         self.last_device_scan = Instant::now();
         self.ensure_visible_tab();
         if log {
@@ -1285,17 +1313,19 @@ impl RazerControlApp {
     }
 
     fn apply_polling_rate(&mut self) {
-        let b = polling_byte(self.polling_rate);
-        self.exec_cmd(
-            &format!("BlackWidow Polling {}", polling_label(self.polling_rate)),
-            PID_BLACKWIDOW_V3,
-            0,
-            0x00,
-            0x00,
-            0x05,
-            &[b],
-        );
-        self.save_cfg();
+        if self.status.blackwidow {
+            let b = polling_byte(self.polling_rate);
+            self.exec_cmd(
+                &format!("BlackWidow Polling {}", polling_label(self.polling_rate)),
+                PID_BLACKWIDOW_V3,
+                0,
+                0x00,
+                0x00,
+                0x05,
+                &[b],
+            );
+            self.save_cfg();
+        }
     }
 
     fn apply_eq_preset(&mut self) {
@@ -1373,9 +1403,53 @@ impl RazerControlApp {
         state: &mut AudioEndpointState,
     ) {
         if !state.found {
-            ui.label(format!(
-                "{label}: Windows audio endpoint not currently active."
-            ));
+            if self.preview_active() {
+                let mut preview = AudioEndpointState {
+                    found: true,
+                    volume_pct: 50.0,
+                    muted: false,
+                };
+                ui.add_enabled_ui(false, |ui| {
+                    ui.horizontal(|ui| {
+                        icon(ui, ICON_VOLUME_UP, 16.0, self.theme.muted);
+                        ui.label(
+                            egui::RichText::new(label)
+                                .size(13.0)
+                                .color(self.theme.muted),
+                        );
+                        let _ = slider(
+                            ui,
+                            self.theme,
+                            &mut preview.volume_pct,
+                            0.0..=100.0,
+                            180.0,
+                            &format!("{label} is not connected. This is a preview."),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!("{:.0}%", preview.volume_pct))
+                                .size(13.0)
+                                .color(self.theme.text),
+                        );
+                        let _ = check_item(
+                            ui,
+                            self.theme,
+                            &mut preview.muted,
+                            ICON_VOLUME_OFF,
+                            "Mute",
+                            "Mute stays inactive while this device is not connected.",
+                        );
+                    });
+                });
+                note(
+                    ui,
+                    self.theme,
+                    "Not connected. These controls are a preview and do not change audio.",
+                );
+            } else {
+                ui.label(format!(
+                    "{label}: Windows audio endpoint not currently active."
+                ));
+            }
             return;
         }
 
@@ -1497,18 +1571,6 @@ impl eframe::App for RazerControlApp {
                 ui.add_space(12.0);
                 let prev_tab = self.active_tab;
                 ui.spacing_mut().item_spacing.y = 4.0;
-                if self.tab_visible(Tab::Keyboard)
-                    && nav_item(
-                        ui,
-                        theme,
-                        self.active_tab == Tab::Keyboard,
-                        ICON_KEYBOARD,
-                        "BlackWidow V3",
-                        "Open BlackWidow V3 game mode and polling controls.",
-                    )
-                {
-                    self.active_tab = Tab::Keyboard;
-                }
                 if self.tab_visible(Tab::Audio)
                     && nav_item(
                         ui,
@@ -1520,6 +1582,18 @@ impl eframe::App for RazerControlApp {
                     )
                 {
                     self.active_tab = Tab::Audio;
+                }
+                if self.tab_visible(Tab::Keyboard)
+                    && nav_item(
+                        ui,
+                        theme,
+                        self.active_tab == Tab::Keyboard,
+                        ICON_KEYBOARD,
+                        "BlackWidow V3",
+                        "Open BlackWidow V3 game mode and polling controls.",
+                    )
+                {
+                    self.active_tab = Tab::Keyboard;
                 }
                 if self.tab_visible(Tab::Mic)
                     && nav_item(
@@ -1585,25 +1659,25 @@ impl eframe::App for RazerControlApp {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.add_space(4.0);
-                    if self.status.base_station_v2 {
-                        status_row(ui, theme, ICON_RADIO, "Base Station V2", true);
+                    if self.show_missing(self.status.base_station_v2) {
+                        status_row(ui, theme, ICON_RADIO, "Base Station V2", self.status.base_station_v2);
                     }
-                    if self.status.kiyo_x {
-                        status_row(ui, theme, ICON_VIDEOCAM, "Kiyo X", true);
+                    if self.show_missing(self.status.kiyo_x) {
+                        status_row(ui, theme, ICON_VIDEOCAM, "Kiyo X", self.status.kiyo_x);
                     }
-                    if self.status.seiren_v3_mini {
-                        status_row(ui, theme, ICON_MIC, "Seiren V3 Mini", true);
+                    if self.show_missing(self.status.seiren_v3_mini) {
+                        status_row(ui, theme, ICON_MIC, "Seiren V3 Mini", self.status.seiren_v3_mini);
                     }
-                    if self.status.kraken {
-                        status_row(ui, theme, ICON_HEADPHONES, "Kraken Ultimate", true);
+                    if self.show_missing(self.status.kraken) {
+                        status_row(ui, theme, ICON_HEADPHONES, "Kraken Ultimate", self.status.kraken);
                     }
                     if self.status.leviathan {
                         status_row(ui, theme, ICON_SPEAKER, "Leviathan V2 X", true);
                     }
-                    if self.status.blackwidow {
-                        status_row(ui, theme, ICON_KEYBOARD, "BlackWidow V3", true);
+                    if self.show_missing(self.status.blackwidow) {
+                        status_row(ui, theme, ICON_KEYBOARD, "BlackWidow V3", self.status.blackwidow);
                     }
-                    if !self.status.any() {
+                    if !self.status.any() && !self.preview_active() {
                         ui.label(
                             egui::RichText::new("No Razer devices found")
                                 .size(12.0)
@@ -1792,6 +1866,14 @@ impl eframe::App for RazerControlApp {
 impl RazerControlApp {
     fn ui_keyboard(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
+        if !self.status.blackwidow {
+            note(
+                ui,
+                theme,
+                "BlackWidow V3 is not connected. These controls are a preview and do not change the keyboard.",
+            );
+            ui.add_space(8.0);
+        }
         card(ui, theme, ICON_SPORTS_ESPORTS, "Game Mode", |ui| {
         if check_item(
             ui,
@@ -1801,21 +1883,23 @@ impl RazerControlApp {
             "Game Mode (Disable Windows Key)",
             "Turn Game Mode on or off. This disables the Windows key while you play.",
         ) {
-            let state = if self.game_mode { 0x01 } else { 0x00 };
-            self.exec_cmd(
-                &format!(
-                    "Keyboard Game Mode {}",
-                    if self.game_mode { "ON" } else { "OFF" }
-                ),
-                PID_BLACKWIDOW_V3,
-                0,
-                0x00,
-                0x03,
-                0x00,
-                &[0x01, 0x08, state],
-            );
-            game_mode_hook::sync_hook(self.game_mode, self.disable_alt_tab, self.disable_alt_f4);
-            self.save_cfg();
+            if self.status.blackwidow {
+                let state = if self.game_mode { 0x01 } else { 0x00 };
+                self.exec_cmd(
+                    &format!(
+                        "Keyboard Game Mode {}",
+                        if self.game_mode { "ON" } else { "OFF" }
+                    ),
+                    PID_BLACKWIDOW_V3,
+                    0,
+                    0x00,
+                    0x03,
+                    0x00,
+                    &[0x01, 0x08, state],
+                );
+                game_mode_hook::sync_hook(self.game_mode, self.disable_alt_tab, self.disable_alt_f4);
+                self.save_cfg();
+            }
         }
 
         ui.indent("game_mode_opts", |ui| {
@@ -1828,16 +1912,18 @@ impl RazerControlApp {
                     "Disable Alt + Tab",
                     "Block Alt+Tab while Game Mode is on.",
                 ) {
-                    game_mode_hook::sync_hook(
-                        self.game_mode,
-                        self.disable_alt_tab,
-                        self.disable_alt_f4,
-                    );
-                    self.add_log(format!(
-                        "Game Mode Alt+Tab block {}",
-                        if self.disable_alt_tab { "ON" } else { "OFF" }
-                    ));
-                    self.save_cfg();
+                    if self.status.blackwidow {
+                        game_mode_hook::sync_hook(
+                            self.game_mode,
+                            self.disable_alt_tab,
+                            self.disable_alt_f4,
+                        );
+                        self.add_log(format!(
+                            "Game Mode Alt+Tab block {}",
+                            if self.disable_alt_tab { "ON" } else { "OFF" }
+                        ));
+                        self.save_cfg();
+                    }
                 }
                 if check_item(
                     ui,
@@ -1847,16 +1933,18 @@ impl RazerControlApp {
                     "Disable Alt + F4",
                     "Block Alt+F4 while Game Mode is on.",
                 ) {
-                    game_mode_hook::sync_hook(
-                        self.game_mode,
-                        self.disable_alt_tab,
-                        self.disable_alt_f4,
-                    );
-                    self.add_log(format!(
-                        "Game Mode Alt+F4 block {}",
-                        if self.disable_alt_f4 { "ON" } else { "OFF" }
-                    ));
-                    self.save_cfg();
+                    if self.status.blackwidow {
+                        game_mode_hook::sync_hook(
+                            self.game_mode,
+                            self.disable_alt_tab,
+                            self.disable_alt_f4,
+                        );
+                        self.add_log(format!(
+                            "Game Mode Alt+F4 block {}",
+                            if self.disable_alt_f4 { "ON" } else { "OFF" }
+                        ));
+                        self.save_cfg();
+                    }
                 }
             });
         });
@@ -1940,32 +2028,42 @@ impl RazerControlApp {
                     Err(e) => self.add_log(format!("Switch output error: {e}")),
                 }
             }
-            if self.status.kraken
-                && (if is_krk {
-                    primary_button(
-                        ui,
-                        theme,
-                        ICON_HEADPHONES,
-                        "Use Kraken Ultimate",
-                        "Make Kraken Ultimate the default Windows playback device.",
-                    )
-                } else {
-                    secondary_button(
-                        ui,
-                        theme,
-                        ICON_HEADPHONES,
-                        "Use Kraken Ultimate",
-                        "Make Kraken Ultimate the default Windows playback device.",
-                    )
-                })
-                .clicked()
-            {
-                match win_audio::set_default_playback_device("Kraken Ultimate") {
-                    Ok(name) => {
-                        self.add_log(format!("Default output -> {name}"));
-                        self.refresh_audio_endpoints();
+            if self.show_missing(self.status.kraken) {
+                let kraken_ready = self.status.kraken;
+                let clicked = ui
+                    .add_enabled_ui(kraken_ready, |ui| {
+                        if is_krk {
+                            primary_button(
+                                ui,
+                                theme,
+                                ICON_HEADPHONES,
+                                "Use Kraken Ultimate",
+                                "Make Kraken Ultimate the default Windows playback device.",
+                            )
+                        } else {
+                            secondary_button(
+                                ui,
+                                theme,
+                                ICON_HEADPHONES,
+                                "Use Kraken Ultimate",
+                                if kraken_ready {
+                                    "Make Kraken Ultimate the default Windows playback device."
+                                } else {
+                                    "Kraken Ultimate is not connected. This button is a preview."
+                                },
+                            )
+                        }
+                        .clicked()
+                    })
+                    .inner;
+                if clicked && kraken_ready {
+                    match win_audio::set_default_playback_device("Kraken Ultimate") {
+                        Ok(name) => {
+                            self.add_log(format!("Default output -> {name}"));
+                            self.refresh_audio_endpoints();
+                        }
+                        Err(e) => self.add_log(format!("Switch output error: {e}")),
                     }
-                    Err(e) => self.add_log(format!("Switch output error: {e}")),
                 }
             }
         });
@@ -2069,6 +2167,7 @@ impl RazerControlApp {
                 }
                 if reset_flat {
                     self.custom_eq_db = [0; 10];
+                    self.new_eq_preset_name.clear();
                     self.apply_custom_eq();
                     self.save_cfg();
                 }
@@ -2181,7 +2280,7 @@ impl RazerControlApp {
         });
         }
 
-        if self.status.kraken {
+        if self.show_missing(self.status.kraken) {
         card_gap(ui);
         card(ui, theme, ICON_HEADPHONES, "Kraken Ultimate and Windows Audio", |ui| {
 
@@ -2251,7 +2350,7 @@ impl RazerControlApp {
         });
         }
 
-        if self.status.base_station_v2 {
+        if self.show_missing(self.status.base_station_v2) {
         card_gap(ui);
         card(ui, theme, ICON_RADIO, "Base Station V2", |ui| {
         let mut bs_audio = self.base_station_audio.clone();
@@ -2334,7 +2433,7 @@ impl RazerControlApp {
 
     fn ui_webcam(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
-        if !self.kiyo_x.found {
+        if !self.kiyo_x.found && !self.preview_active() {
             card(ui, theme, ICON_PHOTO_CAMERA, "Camera", |ui| {
                 ui.label("Razer Kiyo X not detected via Windows DirectShow video capture.");
                 if secondary_button(
@@ -2352,6 +2451,16 @@ impl RazerControlApp {
             return;
         }
 
+        let camera_live = self.kiyo_x.found;
+        if !camera_live {
+            note(
+                ui,
+                theme,
+                "Kiyo X is not connected. These controls are a preview and do not change a camera.",
+            );
+            ui.add_space(8.0);
+        }
+
         card(ui, theme, ICON_PHOTO_CAMERA, "Camera", |ui| {
 
         ui.horizontal(|ui| {
@@ -2366,13 +2475,20 @@ impl RazerControlApp {
                 )
                 .clicked()
                 {
-                    let mut props = self.kiyo_x.props.clone();
-                    match win_camera::reset_kiyo_x_defaults(&mut props) {
-                        Ok(_) => {
-                            self.kiyo_x.props = props;
-                            self.add_log("Reset Kiyo X settings to hardware defaults.".to_string());
+                    if self.kiyo_x.found {
+                        let mut props = self.kiyo_x.props.clone();
+                        match win_camera::reset_kiyo_x_defaults(&mut props) {
+                            Ok(_) => {
+                                self.kiyo_x.props = props;
+                                self.add_log("Reset Kiyo X settings to hardware defaults.".to_string());
+                            }
+                            Err(e) => self.add_log(format!("Kiyo X reset error: {e}")),
                         }
-                        Err(e) => self.add_log(format!("Kiyo X reset error: {e}")),
+                    } else {
+                        for prop in &mut self.kiyo_x.props {
+                            prop.value = prop.default;
+                            prop.is_auto = prop.supports_auto;
+                        }
                     }
                 }
                 if secondary_button(
@@ -2385,7 +2501,9 @@ impl RazerControlApp {
                 .clicked()
                 {
                     self.refresh_camera();
-                    self.add_log("Refreshed Kiyo X settings from hardware.".to_string());
+                    if self.kiyo_x.found {
+                        self.add_log("Refreshed Kiyo X settings from hardware.".to_string());
+                    }
                 }
             });
         });
@@ -2410,7 +2528,7 @@ impl RazerControlApp {
                 .clicked()
                 {
                     let name = self.new_kiyo_preset_name.trim().to_string();
-                    if !name.is_empty() {
+                    if self.kiyo_x.found && !name.is_empty() {
                         let saved_props: Vec<SavedCameraProp> = self
                             .kiyo_x
                             .props
@@ -2473,7 +2591,9 @@ impl RazerControlApp {
                         {
                             prop.value = saved.value.clamp(prop.min, prop.max);
                             prop.is_auto = saved.is_auto && prop.supports_auto;
-                            let _ = win_camera::set_kiyo_x_prop(prop);
+                            if self.kiyo_x.found {
+                                let _ = win_camera::set_kiyo_x_prop(prop);
+                            }
                         }
                     }
                     self.add_log(format!("Applied Kiyo X profile '{}'.", preset.name));
@@ -2531,9 +2651,11 @@ impl RazerControlApp {
             });
 
         if let Some(idx) = changed_idx {
-            let prop = self.kiyo_x.props[idx].clone();
-            if let Err(e) = win_camera::set_kiyo_x_prop(&prop) {
-                self.add_log(format!("Kiyo X {} error: {e}", prop.label));
+            if self.kiyo_x.found {
+                let prop = self.kiyo_x.props[idx].clone();
+                if let Err(e) = win_camera::set_kiyo_x_prop(&prop) {
+                    self.add_log(format!("Kiyo X {} error: {e}", prop.label));
+                }
             }
         }
 
@@ -2569,12 +2691,19 @@ impl RazerControlApp {
                     out.push(("Base Station V2 Chroma", PID_BASE_STATION_V2));
                 }
             }
-            ChromaTarget::BlackWidow => out.push(("BlackWidow V3", PID_BLACKWIDOW_V3)),
-            ChromaTarget::Leviathan => out.push(("Leviathan V2 X", PID_LEVIATHAN_V2X)),
-            ChromaTarget::Kraken => out.push(("Kraken Ultimate", PID_KRAKEN_ULTIMATE)),
-            ChromaTarget::BaseStationV2 => {
+            ChromaTarget::BlackWidow if self.status.blackwidow => {
+                out.push(("BlackWidow V3", PID_BLACKWIDOW_V3))
+            }
+            ChromaTarget::Leviathan if self.status.leviathan => {
+                out.push(("Leviathan V2 X", PID_LEVIATHAN_V2X))
+            }
+            ChromaTarget::Kraken if self.status.kraken => {
+                out.push(("Kraken Ultimate", PID_KRAKEN_ULTIMATE))
+            }
+            ChromaTarget::BaseStationV2 if self.status.base_station_v2 => {
                 out.push(("Base Station V2 Chroma", PID_BASE_STATION_V2))
             }
+            _ => {}
         }
         out
     }
@@ -2606,7 +2735,9 @@ impl RazerControlApp {
         let targets = self.chroma_target_pids();
         if targets.is_empty() {
             self.leviathan_reactive = false;
-            self.add_log("No connected RGB devices found for Chroma target.".to_string());
+            if !self.preview_active() {
+                self.add_log("No connected RGB devices found for Chroma target.".to_string());
+            }
             return;
         }
 
@@ -2677,7 +2808,9 @@ impl RazerControlApp {
         let level = ((self.chroma_brightness as u16 * 255) / 100) as u8;
         let targets = self.chroma_target_pids();
         if targets.is_empty() {
-            self.add_log("No connected RGB devices found for Chroma target.".to_string());
+            if !self.preview_active() {
+                self.add_log("No connected RGB devices found for Chroma target.".to_string());
+            }
             return;
         }
         for (name, pid) in targets {
@@ -2755,8 +2888,32 @@ impl RazerControlApp {
                 },
             );
             if self.chroma_target != previous_target {
-                self.save_cfg();
+                let connected = match self.chroma_target {
+                    ChromaTarget::All => self.status.chroma_any(),
+                    ChromaTarget::BlackWidow => self.status.blackwidow,
+                    ChromaTarget::Leviathan => self.status.leviathan,
+                    ChromaTarget::Kraken => self.status.kraken,
+                    ChromaTarget::BaseStationV2 => self.status.base_station_v2,
+                };
+                if connected {
+                    self.save_cfg();
+                }
                 self.apply_current_chroma();
+            }
+            if self.preview_active()
+                && !match self.chroma_target {
+                    ChromaTarget::All => self.status.chroma_any(),
+                    ChromaTarget::BlackWidow => self.status.blackwidow,
+                    ChromaTarget::Leviathan => self.status.leviathan,
+                    ChromaTarget::Kraken => self.status.kraken,
+                    ChromaTarget::BaseStationV2 => self.status.base_station_v2,
+                }
+            {
+                note(
+                    ui,
+                    theme,
+                    "This target is not connected. Lighting changes stay on this screen.",
+                );
             }
 
             ui.add_space(6.0);
@@ -2937,6 +3094,29 @@ impl RazerControlApp {
                         if self.close_to_tray { "enabled" } else { "disabled" }
                     ));
                 }
+                if cfg!(debug_assertions) {
+                    ui.add_space(6.0);
+                    if check_item(
+                        ui,
+                        theme,
+                        &mut self.preview_missing_devices,
+                        ICON_VISIBILITY,
+                        "Show pages for devices that are not connected",
+                        "Open the other device pages so you can check the layout. Missing devices stay marked not found, and their controls do not talk to hardware.",
+                    ) {
+                        let previous_target = self.chroma_target;
+                        self.sync_preview_camera();
+                        self.ensure_visible_tab();
+                        if self.chroma_enabled && self.chroma_target != previous_target {
+                            self.apply_current_chroma();
+                        }
+                        self.save_cfg();
+                        self.add_log(format!(
+                            "Missing device preview {}",
+                            if self.preview_missing_devices { "on" } else { "off" }
+                        ));
+                    }
+                }
             });
             let right = card_height(&mut cols[1], theme, ICON_DESKTOP_WINDOWS, "Appearance", min_height, |ui| {
                 field_label(ui, theme, ICON_DESKTOP_WINDOWS, "Theme");
@@ -3095,6 +3275,7 @@ impl RazerControlApp {
                                 self.chroma_brightness = cfg.chroma_brightness;
                                 self.chroma_wave_right = cfg.chroma_wave_right;
                                 self.close_to_tray = cfg.close_to_tray;
+                                self.preview_missing_devices = cfg.preview_missing_devices;
                                 self.theme_mode = cfg.theme_mode;
                                 self.color_mode = cfg.color_mode;
                                 self.custom_accent = theme::parse_accent(&cfg.custom_accent);
@@ -3141,19 +3322,20 @@ impl RazerControlApp {
                 include_bytes!("../assets/github.png"),
             ));
         }
-        if self.ryan_tex.is_none() {
-            self.ryan_tex = Some(load_png_texture(
-                ctx,
-                "about-ryan",
-                include_bytes!("../assets/contributor-jiveturkey80.png"),
-            ));
-        }
-        if self.jose_tex.is_none() {
-            self.jose_tex = Some(load_png_texture(
-                ctx,
-                "about-jose",
-                include_bytes!("../assets/contributor-joseamirandavelez.png"),
-            ));
+        for person in ABOUT_CONTRIBUTORS {
+            if self.about_avatars.contains_key(person.login) {
+                continue;
+            }
+            let Some(path) = avatar_cache_path(person.login) else {
+                continue;
+            };
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            if let Some(tex) = try_load_image_texture(ctx, &format!("about-{}", person.login), &bytes)
+            {
+                self.about_avatars.insert(person.login.to_string(), tex);
+            }
         }
     }
 
@@ -3178,6 +3360,15 @@ impl RazerControlApp {
                 let _ = tx.send(AboutEvent::Repo { sha, message, date });
             }
         });
+        for person in ABOUT_CONTRIBUTORS {
+            let tx = self.about_sender();
+            let login = person.login.to_string();
+            thread::spawn(move || {
+                if let Some(bytes) = fetch_github_avatar(&login) {
+                    let _ = tx.send(AboutEvent::Avatar { login, bytes });
+                }
+            });
+        }
     }
 
     fn poll_about_fetch(&mut self, ctx: &egui::Context) {
@@ -3191,6 +3382,14 @@ impl RazerControlApp {
                     self.about_commit_sha = sha.chars().take(7).collect();
                     self.about_commit_msg = message;
                     self.about_push_date = date;
+                }
+                AboutEvent::Avatar { login, bytes } => {
+                    if let Some(tex) =
+                        try_load_image_texture(ctx, &format!("about-{login}"), &bytes)
+                    {
+                        save_avatar_cache(&login, &bytes);
+                        self.about_avatars.insert(login, tex);
+                    }
                 }
                 AboutEvent::Release(status) => {
                     self.about_update_status = status;
@@ -3237,8 +3436,7 @@ impl RazerControlApp {
         let theme = self.theme;
         let logo = self.logo_tex.clone();
         let github = self.github_tex.clone();
-        let ryan = self.ryan_tex.clone();
-        let jose = self.jose_tex.clone();
+        let avatars = self.about_avatars.clone();
         let clone_ssh = std::cell::Cell::new(self.about_clone_ssh);
         let show_icons = std::cell::Cell::new(self.about_show_icons);
         let commit_sha = self.about_commit_sha.clone();
@@ -3671,26 +3869,20 @@ impl RazerControlApp {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(16.0, 8.0);
                         for person in ABOUT_CONTRIBUTORS {
-                            let avatar = if person.login.eq_ignore_ascii_case("JiveTurkey80") {
-                                ryan.as_ref()
-                            } else {
-                                jose.as_ref()
-                            };
-                            if let Some(avatar) = avatar {
-                                if person_link(
-                                    ui,
-                                    theme,
-                                    avatar,
-                                    person.name,
-                                    &format!("Open {}'s GitHub page.", person.name),
-                                )
-                                .clicked()
-                                {
-                                    open_url.replace(Some((
-                                        person.url.to_string(),
-                                        person.name.to_string(),
-                                    )));
-                                }
+                            let avatar = avatars.get(person.login);
+                            if person_link(
+                                ui,
+                                theme,
+                                avatar,
+                                person.name,
+                                &format!("Open {}'s GitHub page.", person.name),
+                            )
+                            .clicked()
+                            {
+                                open_url.replace(Some((
+                                    person.url.to_string(),
+                                    person.name.to_string(),
+                                )));
                             }
                         }
                     });
@@ -3902,12 +4094,38 @@ fn app_icon() -> egui::IconData {
 }
 
 fn load_png_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> egui::TextureHandle {
-    let image = image::load_from_memory(bytes)
-        .unwrap_or_else(|e| panic!("Could not read {name}: {e}"))
-        .into_rgba8();
+    try_load_image_texture(ctx, name, bytes)
+        .unwrap_or_else(|| panic!("Could not read {name}"))
+}
+
+fn try_load_image_texture(
+    ctx: &egui::Context,
+    name: &str,
+    bytes: &[u8],
+) -> Option<egui::TextureHandle> {
+    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
     let size = [image.width() as usize, image.height() as usize];
     let color = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
-    ctx.load_texture(name, color, egui::TextureOptions::LINEAR)
+    Some(ctx.load_texture(name, color, egui::TextureOptions::LINEAR))
+}
+
+fn avatar_cache_path(login: &str) -> Option<PathBuf> {
+    let dir = config::config_path()?.parent()?.join("avatars");
+    Some(dir.join(login))
+}
+
+fn save_avatar_cache(login: &str, bytes: &[u8]) {
+    let Some(path) = avatar_cache_path(login) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, bytes);
+}
+
+fn fetch_github_avatar(login: &str) -> Option<Vec<u8>> {
+    github_get_bytes(&format!("https://github.com/{login}.png?size=96")).ok()
 }
 
 fn github_get(url: &str) -> Result<String, String> {
@@ -3926,6 +4144,22 @@ fn github_get(url: &str) -> Result<String, String> {
         return Err("GitHub did not return a release.".to_string());
     }
     String::from_utf8(output.stdout).map_err(|e| format!("GitHub sent unreadable data: {e}"))
+}
+
+fn github_get_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let output = Command::new("curl.exe")
+        .args([
+            "-fsSL",
+            "-H",
+            "User-Agent: razer-func-ctrl",
+            url,
+        ])
+        .output()
+        .map_err(|e| format!("Could not reach GitHub: {e}"))?;
+    if !output.status.success() || output.stdout.is_empty() {
+        return Err("GitHub did not return an avatar.".to_string());
+    }
+    Ok(output.stdout)
 }
 
 fn fetch_about_commit() -> Option<(String, String, String)> {

@@ -25,6 +25,7 @@ This project is licensed under the MIT license and is not officially endorsed by
   - Starts **disabled** on every launch so it won't conflict with external RGB controllers (e.g., RGBJunkie / OpenRGB)
   - Supports brightness and basic effects (`Off`, `Static`, `Breathing`, `Spectrum Cycle`, `Wave`, `Reactive`) when manually enabled
 - **Start with Windows:** Optional `HKCU\...\Run` autostart toggle (launches `--minimized`). Settings persist in `%APPDATA%\razer-func-ctrl\config.json`.
+- **Missing device preview:** In a debug build, Settings can show pages for devices that are not connected. Those pages stay marked not found, and their controls do not send hardware commands. Release builds hide this option and ignore it.
 
 ## Supported Devices
 

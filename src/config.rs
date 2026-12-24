@@ -113,6 +113,7 @@ pub struct AppConfig {
     pub chroma_wave_right: bool,
 
     pub close_to_tray: bool,
+    pub preview_missing_devices: bool,
     pub theme_mode: String,
     pub color_mode: String,
     pub custom_accent: String,
@@ -142,6 +143,7 @@ impl Default for AppConfig {
             chroma_brightness: 100,
             chroma_wave_right: true,
             close_to_tray: true,
+            preview_missing_devices: false,
             theme_mode: "system".to_string(),
             color_mode: "system".to_string(),
             custom_accent: "#0078d4".to_string(),

@@ -46,6 +46,123 @@ pub struct KiyoXState {
     pub props: Vec<CameraPropState>,
 }
 
+/// Layout sample for Settings preview. These rows are not read from a camera.
+pub fn preview_kiyo_x_props() -> Vec<CameraPropState> {
+    fn prop(
+        label: &'static str,
+        kind: CameraPropKind,
+        min: i32,
+        max: i32,
+        default: i32,
+        supports_auto: bool,
+    ) -> CameraPropState {
+        CameraPropState {
+            label,
+            kind,
+            min,
+            max,
+            step: 1,
+            default,
+            supports_auto,
+            value: default,
+            is_auto: supports_auto,
+        }
+    }
+
+    vec![
+        prop(
+            "Brightness",
+            CameraPropKind::ProcAmp(VideoProcAmp_Brightness.0),
+            0,
+            255,
+            128,
+            false,
+        ),
+        prop(
+            "Contrast",
+            CameraPropKind::ProcAmp(VideoProcAmp_Contrast.0),
+            0,
+            255,
+            128,
+            false,
+        ),
+        prop(
+            "Saturation",
+            CameraPropKind::ProcAmp(VideoProcAmp_Saturation.0),
+            0,
+            255,
+            128,
+            false,
+        ),
+        prop(
+            "White Balance (K)",
+            CameraPropKind::ProcAmp(VideoProcAmp_WhiteBalance.0),
+            2800,
+            6500,
+            4000,
+            true,
+        ),
+        prop(
+            "Sharpness",
+            CameraPropKind::ProcAmp(VideoProcAmp_Sharpness.0),
+            0,
+            255,
+            128,
+            false,
+        ),
+        prop(
+            "Backlight Compensation",
+            CameraPropKind::ProcAmp(VideoProcAmp_BacklightCompensation.0),
+            0,
+            1,
+            0,
+            false,
+        ),
+        prop("Gain", CameraPropKind::ProcAmp(VideoProcAmp_Gain.0), 0, 255, 0, false),
+        prop("Hue", CameraPropKind::ProcAmp(VideoProcAmp_Hue.0), -180, 180, 0, false),
+        prop(
+            "Gamma",
+            CameraPropKind::ProcAmp(VideoProcAmp_Gamma.0),
+            100,
+            300,
+            100,
+            false,
+        ),
+        prop(
+            "Color Enable",
+            CameraPropKind::ProcAmp(VideoProcAmp_ColorEnable.0),
+            0,
+            1,
+            1,
+            false,
+        ),
+        prop(
+            "Exposure",
+            CameraPropKind::CamCtrl(CameraControl_Exposure.0),
+            -11,
+            -2,
+            -5,
+            true,
+        ),
+        prop(
+            "Focus",
+            CameraPropKind::CamCtrl(CameraControl_Focus.0),
+            0,
+            250,
+            0,
+            true,
+        ),
+        prop(
+            "Zoom",
+            CameraPropKind::CamCtrl(CameraControl_Zoom.0),
+            100,
+            400,
+            100,
+            false,
+        ),
+    ]
+}
+
 fn ensure_com_init() {
     unsafe {
         let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
