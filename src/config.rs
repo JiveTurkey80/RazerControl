@@ -65,6 +65,12 @@ pub struct KiyoPreset {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct EqCustomPreset {
+    pub name: String,
+    pub bands: [i8; 10],
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub game_mode: bool,
@@ -74,6 +80,8 @@ pub struct AppConfig {
 
     pub eq_preset: EqPreset,
     pub custom_eq_db: [i8; 10],
+    pub eq_link_nearby: bool,
+    pub eq_custom_presets: Vec<EqCustomPreset>,
     pub soundbar_idle_mins: u16,
     pub soundbar_power_saving: bool,
 
@@ -104,6 +112,8 @@ impl Default for AppConfig {
             polling_rate: PollingRate::Hz1000,
             eq_preset: EqPreset::Game,
             custom_eq_db: [0; 10],
+            eq_link_nearby: false,
+            eq_custom_presets: Vec::new(),
             soundbar_idle_mins: 15,
             soundbar_power_saving: true,
             kiyo_presets: Vec::new(),

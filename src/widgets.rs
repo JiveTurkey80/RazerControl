@@ -587,6 +587,17 @@ pub fn secondary_button(
     paint_button(ui, theme, false, Some(glyph), label, tooltip, 0.0)
 }
 
+pub fn preset_button(
+    ui: &mut Ui,
+    theme: Theme,
+    glyph: char,
+    label: &str,
+    tooltip: &str,
+    selected: bool,
+) -> Response {
+    paint_button(ui, theme, selected, Some(glyph), label, tooltip, 0.0)
+}
+
 pub fn primary_button_wide(
     ui: &mut Ui,
     theme: Theme,
@@ -863,6 +874,212 @@ pub fn slider<Num: egui::emath::Numeric>(
 
 pub fn slider_committed(response: &Response) -> bool {
     response.drag_stopped() || (response.changed() && !response.dragged())
+}
+
+#[derive(Clone)]
+struct EqDrag {
+    band: usize,
+    start: Vec<i8>,
+}
+
+fn eq_from_y(y: f32, track_top: f32, track_h: f32) -> i8 {
+    let t = (1.0 - ((y - track_top) / track_h.max(1.0))).clamp(0.0, 1.0);
+    ((t * 24.0) - 12.0).round().clamp(-12.0, 12.0) as i8
+}
+
+fn nearby_weight(dist: usize) -> f32 {
+    match dist {
+        0 => 1.0,
+        1 => 0.55,
+        2 => 0.25,
+        _ => 0.0,
+    }
+}
+
+fn short_eq_label(label: &str) -> String {
+    label
+        .replace(" kHz", "k")
+        .replace(" Hz", "")
+}
+
+/// Horizontal graphic EQ: one vertical fader per band, with a dB scale.
+/// Returns true when a change should be applied.
+pub fn graphic_eq(
+    ui: &mut Ui,
+    theme: Theme,
+    id: &str,
+    bands: &mut [i8],
+    labels: &[&str],
+    link_nearby: bool,
+) -> bool {
+    let count = bands.len().min(labels.len());
+    if count == 0 {
+        return false;
+    }
+
+    let width = ui.available_width().max(220.0);
+    let scale_w = 52.0;
+    let track_pad = 8.0;
+    let track_h = 168.0;
+    let label_h = 36.0;
+    let height = track_pad + track_h + label_h;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+
+    let track_top = rect.top() + track_pad;
+    let track_bottom = track_top + track_h;
+    let bands_left = rect.left() + scale_w;
+    let bands_right = rect.right() - 8.0;
+    let bands_width = (bands_right - bands_left).max(1.0);
+    let band_w = bands_width / count as f32;
+    let use_short = band_w < 44.0;
+
+    let painter = ui.painter();
+    for (db, text) in [(12, "+12"), (6, "+6"), (0, "0"), (-6, "-6"), (-12, "-12")] {
+        let t = (12 - db) as f32 / 24.0;
+        let y = track_top + track_h * t;
+        let galley = painter.layout_no_wrap(
+            format!("{text} dB"),
+            FontId::new(10.0, FontFamily::Proportional),
+            theme.muted,
+        );
+        painter.galley(
+            Pos2::new(rect.left(), y - galley.size().y * 0.5),
+            galley,
+            theme.muted,
+        );
+        painter.hline(
+            bands_left..=bands_right,
+            y,
+            Stroke::new(1.0_f32, theme.border),
+        );
+    }
+
+    let drag_id = ui.id().with(id).with("drag");
+    let mut committed = false;
+    let mut drag = ui.data(|d| d.get_temp::<EqDrag>(drag_id));
+
+    for i in 0..count {
+        let cx = bands_left + band_w * (i as f32 + 0.5);
+        let hit = Rect::from_center_size(
+            Pos2::new(cx, (track_top + track_bottom) * 0.5),
+            Vec2::new(band_w.max(18.0), track_h + 8.0),
+        );
+        let response = ui.interact(hit, ui.id().with(id).with(i), Sense::click_and_drag());
+
+        if response.double_clicked() {
+            bands[i] = 0;
+            committed = true;
+        } else if response.drag_started() {
+            drag = Some(EqDrag {
+                band: i,
+                start: bands.to_vec(),
+            });
+        }
+
+        if (response.dragged() || response.clicked()) && !response.double_clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let next = eq_from_y(pos.y, track_top, track_h);
+                if link_nearby && response.dragged() {
+                    let start = drag
+                        .as_ref()
+                        .filter(|d| d.band == i)
+                        .map(|d| d.start.clone())
+                        .unwrap_or_else(|| bands.to_vec());
+                    let delta = next as i16 - start.get(i).copied().unwrap_or(bands[i]) as i16;
+                    for (j, band) in bands.iter_mut().enumerate().take(count) {
+                        let dist = j.abs_diff(i);
+                        let weight = nearby_weight(dist);
+                        if weight == 0.0 {
+                            continue;
+                        }
+                        let base = start.get(j).copied().unwrap_or(*band) as f32;
+                        *band = (base + delta as f32 * weight).round().clamp(-12.0, 12.0) as i8;
+                    }
+                } else {
+                    bands[i] = next;
+                }
+            }
+        }
+
+        if response.drag_stopped() || (response.clicked() && !response.dragged()) {
+            committed = true;
+        }
+
+        let db = bands[i].clamp(-12, 12);
+        let t = (12 - db) as f32 / 24.0;
+        let thumb_y = track_top + track_h * t;
+        let zero_y = track_top + track_h * 0.5;
+        let track = Rect::from_center_size(Pos2::new(cx, (track_top + track_bottom) * 0.5), Vec2::new(3.0, track_h));
+        ui.painter().rect_filled(track, 999.0, theme.border);
+        let fill_top = thumb_y.min(zero_y);
+        let fill_bottom = thumb_y.max(zero_y);
+        if (fill_bottom - fill_top) > 0.5 {
+            let fill = Rect::from_min_max(
+                Pos2::new(cx - 1.5, fill_top),
+                Pos2::new(cx + 1.5, fill_bottom),
+            );
+            ui.painter().rect_filled(fill, 999.0, theme.accent);
+        }
+        let thumb_r = if response.hovered() || response.dragged() { 8.0 } else { 7.0 };
+        ui.painter().circle(
+            Pos2::new(cx, thumb_y),
+            thumb_r,
+            theme.accent,
+            Stroke::new(2.0_f32, theme.surface),
+        );
+
+        let freq = if use_short {
+            short_eq_label(labels[i])
+        } else {
+            labels[i].to_string()
+        };
+        let freq_galley = ui.painter().layout_no_wrap(
+            freq,
+            FontId::new(10.0, FontFamily::Proportional),
+            theme.muted,
+        );
+        ui.painter().galley(
+            Pos2::new(cx - freq_galley.size().x * 0.5, track_bottom + 6.0),
+            freq_galley,
+            theme.muted,
+        );
+
+        let value_text = if db > 0 {
+            format!("+{db} dB")
+        } else {
+            format!("{db} dB")
+        };
+        let value_galley = ui.painter().layout_no_wrap(
+            value_text,
+            FontId::new(10.0, FontFamily::Proportional),
+            theme.text,
+        );
+        ui.painter().galley(
+            Pos2::new(
+                cx - value_galley.size().x * 0.5,
+                track_bottom + 18.0,
+            ),
+            value_galley,
+            theme.text,
+        );
+
+        let _ = tip(
+            response,
+            &format!(
+                "Set the {} band from -12 dB to +12 dB. Double-click to return it to 0 dB.",
+                labels[i]
+            ),
+        );
+    }
+
+    if let Some(state) = drag {
+        ui.data_mut(|d| d.insert_temp(drag_id, state));
+    }
+    if committed {
+        ui.data_mut(|d| d.remove::<EqDrag>(drag_id));
+    }
+
+    committed
 }
 
 pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str, tooltip: &str) -> Response {

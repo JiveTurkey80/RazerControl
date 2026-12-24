@@ -8,7 +8,9 @@ mod widgets;
 mod win_audio;
 mod win_camera;
 
-use config::{AppConfig, ChromaEffect, EqPreset, KiyoPreset, PollingRate, SavedCameraProp};
+use config::{
+    AppConfig, ChromaEffect, EqCustomPreset, EqPreset, KiyoPreset, PollingRate, SavedCameraProp,
+};
 use eframe::egui;
 use hidapi::{HidApi, HidDevice};
 use std::fs::OpenOptions;
@@ -211,6 +213,14 @@ fn eq_label(p: EqPreset) -> &'static str {
     }
 }
 
+fn selected_custom_preset_name(presets: &[EqCustomPreset], bands: [i8; 10]) -> String {
+    presets
+        .iter()
+        .find(|preset| preset.bands == bands)
+        .map(|preset| preset.name.clone())
+        .unwrap_or_default()
+}
+
 fn eq_byte(p: EqPreset) -> u8 {
     match p {
         EqPreset::Flat => 0x00,
@@ -263,6 +273,11 @@ struct RazerControlApp {
     leviathan_audio: AudioEndpointState,
     eq_preset: EqPreset,
     custom_eq_db: [i8; 10],
+    eq_link_nearby: bool,
+    eq_custom_presets: Vec<EqCustomPreset>,
+    new_eq_preset_name: String,
+    eq_delete_name: Option<String>,
+    eq_overwrite_name: Option<String>,
     soundbar_idle_mins: u16,
     soundbar_power_saving: bool,
 
@@ -350,6 +365,11 @@ impl Default for RazerControlApp {
             leviathan_audio: AudioEndpointState::default(),
             eq_preset: cfg.eq_preset,
             custom_eq_db: cfg.custom_eq_db,
+            eq_link_nearby: cfg.eq_link_nearby,
+            eq_custom_presets: cfg.eq_custom_presets.clone(),
+            new_eq_preset_name: selected_custom_preset_name(&cfg.eq_custom_presets, cfg.custom_eq_db),
+            eq_delete_name: None,
+            eq_overwrite_name: None,
             soundbar_idle_mins: cfg.soundbar_idle_mins,
             soundbar_power_saving: cfg.soundbar_power_saving,
 
@@ -645,6 +665,8 @@ impl RazerControlApp {
             polling_rate: self.polling_rate,
             eq_preset: self.eq_preset,
             custom_eq_db: self.custom_eq_db,
+            eq_link_nearby: self.eq_link_nearby,
+            eq_custom_presets: self.eq_custom_presets.clone(),
             soundbar_idle_mins: self.soundbar_idle_mins,
             soundbar_power_saving: self.soundbar_power_saving,
             kiyo_presets: self.kiyo_presets.clone(),
@@ -911,6 +933,175 @@ impl RazerControlApp {
         self.scan_devices(true);
     }
 
+    fn handle_tray_commands(&mut self) {
+        for command in tray::take_commands() {
+            match command {
+                tray::TrayCommand::RefreshDevices => self.refresh_devices(),
+                tray::TrayCommand::SetEq(preset) => {
+                    if self.eq_preset != preset {
+                        self.eq_preset = preset;
+                        self.apply_eq_preset();
+                        if self.eq_preset == EqPreset::Custom {
+                            self.apply_custom_eq();
+                        }
+                        self.save_cfg();
+                    }
+                }
+                tray::TrayCommand::LoadCustom(name) => {
+                    self.load_custom_eq_preset(&name);
+                }
+            }
+        }
+    }
+
+    fn show_eq_delete_confirm(&mut self, ctx: &egui::Context) {
+        let Some(name) = self.eq_delete_name.clone() else {
+            return;
+        };
+        let theme = self.theme;
+        let mut open = true;
+        let mut cancel = false;
+        let mut confirm = false;
+        egui::Window::new("Delete preset")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("Delete the custom preset \"{name}\"?"));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if secondary_button(
+                        ui,
+                        theme,
+                        ICON_CLOSE,
+                        "Cancel",
+                        "Keep this custom equalizer preset.",
+                    )
+                    .clicked()
+                    {
+                        cancel = true;
+                    }
+                    if primary_button(
+                        ui,
+                        theme,
+                        ICON_DELETE,
+                        "Delete",
+                        "Delete this custom equalizer preset.",
+                    )
+                    .clicked()
+                    {
+                        confirm = true;
+                    }
+                });
+            });
+        if cancel || !open {
+            self.eq_delete_name = None;
+        } else if confirm {
+            if let Some(i) = self
+                .eq_custom_presets
+                .iter()
+                .position(|preset| preset.name == name)
+            {
+                let removed = self.eq_custom_presets.remove(i);
+                self.save_cfg();
+                self.add_log(format!("Deleted custom EQ preset '{}'.", removed.name));
+                if self.new_eq_preset_name.trim() == removed.name {
+                    self.new_eq_preset_name.clear();
+                }
+            }
+            self.eq_delete_name = None;
+        }
+    }
+
+    fn show_eq_overwrite_confirm(&mut self, ctx: &egui::Context) {
+        let Some(name) = self.eq_overwrite_name.clone() else {
+            return;
+        };
+        let theme = self.theme;
+        let mut open = true;
+        let mut cancel = false;
+        let mut confirm = false;
+        egui::Window::new("Overwrite preset")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("Overwrite the custom preset \"{name}\"?"));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if secondary_button(
+                        ui,
+                        theme,
+                        ICON_CLOSE,
+                        "Cancel",
+                        "Keep the saved custom equalizer preset.",
+                    )
+                    .clicked()
+                    {
+                        cancel = true;
+                    }
+                    if primary_button(
+                        ui,
+                        theme,
+                        ICON_SAVE,
+                        "Overwrite",
+                        "Replace this custom equalizer preset with the current bands.",
+                    )
+                    .clicked()
+                    {
+                        confirm = true;
+                    }
+                });
+            });
+        if cancel || !open {
+            self.eq_overwrite_name = None;
+        } else if confirm {
+            self.write_custom_eq_preset(&name);
+            self.new_eq_preset_name = name;
+            self.eq_overwrite_name = None;
+        }
+    }
+
+    fn load_custom_eq_preset(&mut self, name: &str) {
+        let Some(preset) = self
+            .eq_custom_presets
+            .iter()
+            .find(|preset| preset.name == name)
+            .cloned()
+        else {
+            return;
+        };
+        for (band, saved) in self.custom_eq_db.iter_mut().zip(preset.bands) {
+            *band = saved.clamp(-12, 12);
+        }
+        self.eq_preset = EqPreset::Custom;
+        self.new_eq_preset_name = preset.name.clone();
+        self.apply_eq_preset();
+        self.apply_custom_eq();
+        self.save_cfg();
+        self.add_log(format!("Loaded custom EQ preset '{}'.", preset.name));
+    }
+
+    fn write_custom_eq_preset(&mut self, name: &str) {
+        let bands = self.custom_eq_db;
+        if let Some(existing) = self
+            .eq_custom_presets
+            .iter_mut()
+            .find(|preset| preset.name == name)
+        {
+            existing.bands = bands;
+        } else {
+            self.eq_custom_presets.push(EqCustomPreset {
+                name: name.to_string(),
+                bands,
+            });
+        }
+        self.save_cfg();
+        self.add_log(format!("Saved custom EQ preset '{name}'."));
+    }
+
     fn exec_cmd(
         &mut self,
         label: &str,
@@ -1092,6 +1283,9 @@ impl eframe::App for RazerControlApp {
 
         self.theme_watch.poll(ctx, &mut self.theme);
         self.poll_about_fetch(ctx);
+        self.handle_tray_commands();
+        self.show_eq_delete_confirm(ctx);
+        self.show_eq_overwrite_confirm(ctx);
         if self.last_device_scan.elapsed() >= Duration::from_secs(2) {
             self.scan_devices(false);
         }
@@ -1125,7 +1319,6 @@ impl eframe::App for RazerControlApp {
                     if let Some(logo) = logo.as_ref() {
                         brand_mark(ui, logo, 32.0);
                     }
-                    ui.add_space(4.0);
                     ui.vertical(|ui| {
                         ui.label(
                             egui::RichText::new("RazerControl")
@@ -1664,42 +1857,134 @@ impl RazerControlApp {
             ui.add_space(6.0);
             inset_group(ui, theme, |ui| {
                 ui.label("Custom 10-Band Equalizer (-12 dB to +12 dB)");
-                let mut apply_bands = false;
-                egui::Grid::new("leviathan_10band_eq")
-                    .num_columns(3)
-                    .spacing([12.0, 4.0])
-                    .show(ui, |ui| {
-                        for (i, label) in EQ_BAND_LABELS.iter().enumerate() {
-                            ui.label(*label);
-                            let band = slider(
-                                ui,
-                                theme,
-                                &mut self.custom_eq_db[i],
-                                -12..=12,
-                                180.0,
-                                &format!("Set the {label} band from -12 dB to +12 dB."),
-                            );
-                            ui.label(format!("{} dB", self.custom_eq_db[i]));
-                            apply_bands |= slider_committed(&band);
-                            ui.end_row();
-                        }
-                    });
-                if apply_bands {
+                ui.add_space(6.0);
+                if graphic_eq(
+                    ui,
+                    theme,
+                    "leviathan_graphic_eq",
+                    &mut self.custom_eq_db,
+                    &EQ_BAND_LABELS,
+                    self.eq_link_nearby,
+                ) {
                     self.apply_custom_eq();
                     self.save_cfg();
                 }
-                if secondary_button(
-                    ui,
-                    theme,
-                    ICON_RESTART_ALT,
-                    "Reset Flat (0 dB)",
-                    "Set every custom equalizer band back to 0 dB.",
-                )
-                .clicked()
-                {
+                ui.add_space(4.0);
+                let mut link = self.eq_link_nearby;
+                let mut link_changed = false;
+                let mut reset_flat = false;
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if check_item(
+                            ui,
+                            theme,
+                            &mut link,
+                            ICON_GRAPHIC_EQ,
+                            "Move nearby sliders together",
+                            "When this is on, dragging one band also moves the bands next to it.",
+                        ) {
+                            link_changed = true;
+                        }
+                        ui.add_space(8.0);
+                        if small_secondary_button(
+                            ui,
+                            theme,
+                            ICON_RESTART_ALT,
+                            "Reset Flat (0 dB)",
+                            "Set every custom equalizer band back to 0 dB.",
+                        )
+                        .clicked()
+                        {
+                            reset_flat = true;
+                        }
+                    });
+                });
+                if link_changed {
+                    self.eq_link_nearby = link;
+                    self.save_cfg();
+                }
+                if reset_flat {
                     self.custom_eq_db = [0; 10];
                     self.apply_custom_eq();
                     self.save_cfg();
+                }
+
+                ui.add_space(10.0);
+                field_label(ui, theme, ICON_SAVE_AS, "Custom Presets");
+                ui.horizontal(|ui| {
+                    text_field(
+                        ui,
+                        &mut self.new_eq_preset_name,
+                        "Preset name (e.g. Night)",
+                        "Type a name for the current custom equalizer.",
+                    );
+                    if primary_button(
+                        ui,
+                        theme,
+                        ICON_SAVE,
+                        "Save Preset",
+                        "Save the current custom equalizer under this name. Saving over an existing name asks first.",
+                    )
+                    .clicked()
+                    {
+                        let name = self.new_eq_preset_name.trim().to_string();
+                        if !name.is_empty() {
+                            if self
+                                .eq_custom_presets
+                                .iter()
+                                .any(|preset| preset.name == name)
+                            {
+                                self.eq_overwrite_name = Some(name);
+                            } else {
+                                self.write_custom_eq_preset(&name);
+                            }
+                        }
+                    }
+                });
+
+                if !self.eq_custom_presets.is_empty() {
+                    ui.add_space(4.0);
+                    let mut load_idx: Option<usize> = None;
+                    let mut delete_idx: Option<usize> = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, preset) in self.eq_custom_presets.iter().enumerate() {
+                            let selected = self.new_eq_preset_name.trim() == preset.name;
+                            if preset_button(
+                                ui,
+                                theme,
+                                ICON_GRAPHIC_EQ,
+                                &preset.name,
+                                if selected {
+                                    "This custom equalizer preset is selected."
+                                } else {
+                                    "Load this saved custom equalizer."
+                                },
+                                selected,
+                            )
+                            .clicked()
+                            {
+                                load_idx = Some(i);
+                            }
+                            if icon_button(
+                                ui,
+                                theme,
+                                ICON_DELETE,
+                                "Delete this custom equalizer preset.",
+                            )
+                            .clicked()
+                            {
+                                delete_idx = Some(i);
+                            }
+                        }
+                    });
+
+                    if let Some(i) = load_idx {
+                        let name = self.eq_custom_presets[i].name.clone();
+                        self.load_custom_eq_preset(&name);
+                    }
+                    if let Some(i) = delete_idx {
+                        self.eq_delete_name = Some(self.eq_custom_presets[i].name.clone());
+                    }
                 }
             });
         }
@@ -2637,6 +2922,12 @@ impl RazerControlApp {
                                 self.polling_rate = cfg.polling_rate;
                                 self.eq_preset = cfg.eq_preset;
                                 self.custom_eq_db = cfg.custom_eq_db;
+                                self.eq_link_nearby = cfg.eq_link_nearby;
+                                self.eq_custom_presets = cfg.eq_custom_presets;
+                                self.new_eq_preset_name = selected_custom_preset_name(
+                                    &self.eq_custom_presets,
+                                    self.custom_eq_db,
+                                );
                                 self.soundbar_idle_mins = cfg.soundbar_idle_mins;
                                 self.soundbar_power_saving = cfg.soundbar_power_saving;
                                 self.kiyo_presets = cfg.kiyo_presets;

@@ -96,6 +96,42 @@ fn find_endpoint(name_substr: &str, flow: AudioFlow) -> Result<Option<IMMDevice>
     Ok(None)
 }
 
+pub fn list_render_endpoints() -> Result<Vec<String>, String> {
+    ensure_com_init();
+    let mut names = Vec::new();
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .map_err(|e| format!("MMDeviceEnumerator error: {e}"))?;
+        let collection = enumerator
+            .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
+            .map_err(|e| format!("EnumAudioEndpoints error: {e}"))?;
+        let count = collection
+            .GetCount()
+            .map_err(|e| format!("GetCount error: {e}"))?;
+        for i in 0..count {
+            let Ok(device) = collection.Item(i) else {
+                continue;
+            };
+            let Ok(store) = device.OpenPropertyStore(STGM_READ) else {
+                continue;
+            };
+            let Ok(prop) = store.GetValue(&PKEY_Device_FriendlyName) else {
+                continue;
+            };
+            let Ok(pwstr) = PropVariantToStringAlloc(&prop) else {
+                continue;
+            };
+            let friendly = pwstr.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(pwstr.0 as *const _));
+            if !friendly.is_empty() {
+                names.push(friendly);
+            }
+        }
+    }
+    Ok(names)
+}
+
 pub fn get_endpoint_state(name_substr: &str, flow: AudioFlow) -> Result<AudioEndpointState, String> {
     let Some(device) = find_endpoint(name_substr, flow)? else {
         return Ok(AudioEndpointState::default());
