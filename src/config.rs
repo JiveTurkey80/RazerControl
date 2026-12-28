@@ -162,6 +162,11 @@ impl Default for AppConfig {
 
 pub fn config_path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(appdata).join("RazerControl").join("config.json"))
+}
+
+fn legacy_config_path() -> Option<PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
     Some(PathBuf::from(appdata).join("razer-func-ctrl").join("config.json"))
 }
 
@@ -216,17 +221,31 @@ fn replace_file(tmp: &Path, dest: &Path) -> std::io::Result<()> {
 }
 
 pub fn load_config() -> AppConfig {
-    let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(path) = config_path() else {
-        return AppConfig::default();
+    let (cfg, migrated) = {
+        let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(path) = config_path() else {
+            return AppConfig::default();
+        };
+        if let Some(cfg) = read_config_file(&path) {
+            (cfg, false)
+        } else if let Some(cfg) = read_config_file(&backup_path(&path)) {
+            (cfg, false)
+        } else if let Some(legacy) = legacy_config_path() {
+            if let Some(cfg) = read_config_file(&legacy) {
+                (cfg, true)
+            } else if let Some(cfg) = read_config_file(&backup_path(&legacy)) {
+                (cfg, true)
+            } else {
+                (AppConfig::default(), false)
+            }
+        } else {
+            (AppConfig::default(), false)
+        }
     };
-    if let Some(cfg) = read_config_file(&path) {
-        return cfg;
+    if migrated {
+        save_config(&cfg);
     }
-    if let Some(cfg) = read_config_file(&backup_path(&path)) {
-        return cfg;
-    }
-    AppConfig::default()
+    cfg
 }
 
 pub fn save_config(cfg: &AppConfig) {
@@ -258,7 +277,8 @@ pub fn save_config(cfg: &AppConfig) {
 }
 
 const RUN_SUBKEY: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE_NAME: windows::core::PCWSTR = w!("RazerFuncCtrl");
+const RUN_VALUE_NAME: windows::core::PCWSTR = w!("RazerControl");
+const LEGACY_RUN_VALUE_NAME: windows::core::PCWSTR = w!("RazerFuncCtrl");
 
 pub fn is_autostart_enabled() -> bool {
     unsafe {
@@ -279,6 +299,7 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
             .ok()
             .map_err(|e| format!("Registry open failed: {e}"))?;
 
+        let _ = RegDeleteValueW(hkey, LEGACY_RUN_VALUE_NAME);
         let res = if enabled {
             let exe = std::env::current_exe()
                 .map_err(|e| format!("current_exe failed: {e}"))?;

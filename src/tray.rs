@@ -486,7 +486,7 @@ pub fn init_tray() {
 
     thread::spawn(|| unsafe {
         let hinstance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
-        let class_name = w!("RazerFuncCtrlTrayClass");
+        let class_name = w!("RazerControlTrayClass");
 
         let wc = WNDCLASSW {
             lpfnWndProc: Some(tray_wnd_proc),
@@ -499,7 +499,7 @@ pub fn init_tray() {
         let hwnd = CreateWindowExW(
             Default::default(),
             class_name,
-            w!("RazerFuncCtrlTray"),
+            w!("RazerControlTray"),
             Default::default(),
             0,
             0,

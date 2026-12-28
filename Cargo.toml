@@ -1,9 +1,13 @@
 [package]
-name = "razer-func-ctrl"
-version = "0.1.0"
+name = "razer-control"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 description = "Lightweight native Windows utility for Razer peripheral functional controls without Synapse bloat"
+
+[[bin]]
+name = "RazerControl"
+path = "src/main.rs"
 
 [dependencies]
 eframe = "0.29"
