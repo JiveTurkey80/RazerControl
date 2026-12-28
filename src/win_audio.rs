@@ -9,9 +9,22 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
     STGM_READ,
 };
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
 use windows::core::{GUID, HRESULT, PCWSTR};
 
 const RPC_E_CHANGED_MODE_HR: HRESULT = HRESULT(0x80010106u32 as i32);
+const ENDPOINT_CACHE_TTL: Duration = Duration::from_millis(400);
+
+struct EndpointCache {
+    filled_at: Instant,
+    render: Vec<(String, IMMDevice)>,
+    capture: Vec<(String, IMMDevice)>,
+}
+
+thread_local! {
+    static ENDPOINT_CACHE: RefCell<Option<EndpointCache>> = const { RefCell::new(None) };
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AudioFlow {
@@ -54,10 +67,9 @@ fn ensure_com_init() {
     }
 }
 
-fn find_endpoint(name_substr: &str, flow: AudioFlow) -> Result<Option<IMMDevice>, String> {
+fn enumerate_flow(flow: AudioFlow) -> Result<Vec<(String, IMMDevice)>, String> {
     ensure_com_init();
-    let needle = name_substr.to_ascii_lowercase();
-
+    let mut devices = Vec::new();
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
@@ -86,50 +98,65 @@ fn find_endpoint(name_substr: &str, flow: AudioFlow) -> Result<Option<IMMDevice>
             };
             let friendly = pwstr.to_string().unwrap_or_default();
             CoTaskMemFree(Some(pwstr.0 as *const _));
-
-            if friendly.to_ascii_lowercase().contains(&needle) {
-                return Ok(Some(device));
+            if !friendly.is_empty() {
+                devices.push((friendly, device));
             }
         }
     }
+    Ok(devices)
+}
 
-    Ok(None)
+fn refresh_endpoint_cache() -> Result<(), String> {
+    let render = enumerate_flow(AudioFlow::Render)?;
+    let capture = enumerate_flow(AudioFlow::Capture)?;
+    ENDPOINT_CACHE.with(|cache| {
+        *cache.borrow_mut() = Some(EndpointCache {
+            filled_at: Instant::now(),
+            render,
+            capture,
+        });
+    });
+    Ok(())
+}
+
+fn cached_endpoints(flow: AudioFlow, force: bool) -> Result<Vec<(String, IMMDevice)>, String> {
+    let stale = ENDPOINT_CACHE.with(|cache| match cache.borrow().as_ref() {
+        Some(cached) => force || cached.filled_at.elapsed() >= ENDPOINT_CACHE_TTL,
+        None => true,
+    });
+    if stale {
+        refresh_endpoint_cache()?;
+    }
+    Ok(ENDPOINT_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .as_ref()
+            .map(|cached| match flow {
+                AudioFlow::Render => cached.render.clone(),
+                AudioFlow::Capture => cached.capture.clone(),
+            })
+            .unwrap_or_default()
+    }))
+}
+
+fn find_endpoint(name_substr: &str, flow: AudioFlow) -> Result<Option<IMMDevice>, String> {
+    let needle = name_substr.to_ascii_lowercase();
+    Ok(cached_endpoints(flow, false)?.into_iter().find_map(
+        |(friendly, device)| {
+            if friendly.to_ascii_lowercase().contains(&needle) {
+                Some(device)
+            } else {
+                None
+            }
+        },
+    ))
 }
 
 pub fn list_render_endpoints() -> Result<Vec<String>, String> {
-    ensure_com_init();
-    let mut names = Vec::new();
-    unsafe {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-                .map_err(|e| format!("MMDeviceEnumerator error: {e}"))?;
-        let collection = enumerator
-            .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
-            .map_err(|e| format!("EnumAudioEndpoints error: {e}"))?;
-        let count = collection
-            .GetCount()
-            .map_err(|e| format!("GetCount error: {e}"))?;
-        for i in 0..count {
-            let Ok(device) = collection.Item(i) else {
-                continue;
-            };
-            let Ok(store) = device.OpenPropertyStore(STGM_READ) else {
-                continue;
-            };
-            let Ok(prop) = store.GetValue(&PKEY_Device_FriendlyName) else {
-                continue;
-            };
-            let Ok(pwstr) = PropVariantToStringAlloc(&prop) else {
-                continue;
-            };
-            let friendly = pwstr.to_string().unwrap_or_default();
-            CoTaskMemFree(Some(pwstr.0 as *const _));
-            if !friendly.is_empty() {
-                names.push(friendly);
-            }
-        }
-    }
-    Ok(names)
+    Ok(cached_endpoints(AudioFlow::Render, true)?
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect())
 }
 
 pub fn get_endpoint_state(name_substr: &str, flow: AudioFlow) -> Result<AudioEndpointState, String> {

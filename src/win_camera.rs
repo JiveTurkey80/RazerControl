@@ -12,7 +12,18 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, IEnumMoniker, IMoniker, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
+use std::cell::RefCell;
 use windows::core::{w, Interface, GUID, HRESULT, PCWSTR, VARIANT};
+
+thread_local! {
+    static KIYO_FILTER: RefCell<Option<(String, IBaseFilter)>> = const { RefCell::new(None) };
+}
+
+pub fn invalidate_kiyo_x_cache() {
+    KIYO_FILTER.with(|slot| {
+        *slot.borrow_mut() = None;
+    });
+}
 
 const CLSID_SYSTEM_DEVICE_ENUM: GUID = GUID::from_u128(0x62BE5D10_60EB_11D0_BD3B_00A0C911CE86);
 const CLSID_VIDEO_INPUT_DEVICE_CATEGORY: GUID =
@@ -181,6 +192,9 @@ unsafe fn read_prop_bag_string(bag: &IPropertyBag, name: PCWSTR) -> Option<Strin
 }
 
 fn find_kiyo_x_filter() -> Result<Option<(String, IBaseFilter)>, String> {
+    if let Some(cached) = KIYO_FILTER.with(|slot| slot.borrow().clone()) {
+        return Ok(Some(cached));
+    }
     ensure_com_init();
 
     unsafe {
@@ -224,11 +238,15 @@ fn find_kiyo_x_filter() -> Result<Option<(String, IBaseFilter)>, String> {
                 let filter: IBaseFilter = moniker
                     .BindToObject(None, None)
                     .map_err(|e| format!("BindToObject failed: {e}"))?;
+                KIYO_FILTER.with(|slot| {
+                    *slot.borrow_mut() = Some((friendly.clone(), filter.clone()));
+                });
                 return Ok(Some((friendly, filter)));
             }
         }
     }
 
+    invalidate_kiyo_x_cache();
     Ok(None)
 }
 
@@ -318,42 +336,53 @@ pub fn query_kiyo_x() -> Result<KiyoXState, String> {
 }
 
 pub fn set_kiyo_x_prop(prop: &CameraPropState) -> Result<(), String> {
+    let set_once = |filter: &IBaseFilter| -> Result<(), String> {
+        unsafe {
+            match prop.kind {
+                CameraPropKind::ProcAmp(id) => {
+                    let proc_amp: IAMVideoProcAmp = filter
+                        .cast()
+                        .map_err(|e| format!("IAMVideoProcAmp unavailable: {e}"))?;
+                    let flags = if prop.is_auto && prop.supports_auto {
+                        VideoProcAmp_Flags_Auto.0
+                    } else {
+                        VideoProcAmp_Flags_Manual.0
+                    };
+                    proc_amp
+                        .Set(id, prop.value, flags)
+                        .map_err(|e| format!("Set {} failed: {e}", prop.label))?;
+                }
+                CameraPropKind::CamCtrl(id) => {
+                    let cam_ctrl: IAMCameraControl = filter
+                        .cast()
+                        .map_err(|e| format!("IAMCameraControl unavailable: {e}"))?;
+                    let flags = if prop.is_auto && prop.supports_auto {
+                        CameraControl_Flags_Auto.0
+                    } else {
+                        CameraControl_Flags_Manual.0
+                    };
+                    cam_ctrl
+                        .Set(id, prop.value, flags)
+                        .map_err(|e| format!("Set {} failed: {e}", prop.label))?;
+                }
+            }
+        }
+        Ok(())
+    };
+
     let Some((_, filter)) = find_kiyo_x_filter()? else {
         return Err("Razer Kiyo X not found".to_string());
     };
-
-    unsafe {
-        match prop.kind {
-            CameraPropKind::ProcAmp(id) => {
-                let proc_amp: IAMVideoProcAmp = filter
-                    .cast()
-                    .map_err(|e| format!("IAMVideoProcAmp unavailable: {e}"))?;
-                let flags = if prop.is_auto && prop.supports_auto {
-                    VideoProcAmp_Flags_Auto.0
-                } else {
-                    VideoProcAmp_Flags_Manual.0
-                };
-                proc_amp
-                    .Set(id, prop.value, flags)
-                    .map_err(|e| format!("Set {} failed: {e}", prop.label))?;
-            }
-            CameraPropKind::CamCtrl(id) => {
-                let cam_ctrl: IAMCameraControl = filter
-                    .cast()
-                    .map_err(|e| format!("IAMCameraControl unavailable: {e}"))?;
-                let flags = if prop.is_auto && prop.supports_auto {
-                    CameraControl_Flags_Auto.0
-                } else {
-                    CameraControl_Flags_Manual.0
-                };
-                cam_ctrl
-                    .Set(id, prop.value, flags)
-                    .map_err(|e| format!("Set {} failed: {e}", prop.label))?;
-            }
+    match set_once(&filter) {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            invalidate_kiyo_x_cache();
+            let Some((_, filter)) = find_kiyo_x_filter()? else {
+                return Err(first);
+            };
+            set_once(&filter)
         }
     }
-
-    Ok(())
 }
 
 pub fn reset_kiyo_x_defaults(props: &mut [CameraPropState]) -> Result<(), String> {
