@@ -106,7 +106,14 @@ pub fn page_header(ui: &mut Ui, theme: Theme, glyph: char, title: &str, subtitle
         );
     });
     ui.add_space(2.0);
-    ui.label(egui::RichText::new(subtitle).size(13.0).color(theme.muted));
+    ui.add(
+        egui::Label::new(egui::RichText::new(subtitle).size(13.0).color(theme.muted)).wrap(),
+    );
+}
+
+/// Keep a control inside the row when the window is narrow.
+pub fn fitted_width(ui: &Ui, preferred: f32) -> f32 {
+    ui.available_width().clamp(96.0, preferred)
 }
 
 pub fn field_label(ui: &mut Ui, theme: Theme, glyph: char, text: &str) {
@@ -286,17 +293,24 @@ pub fn equal_height_row(
 }
 
 /// Stack the About cards when two columns cannot hold the repository URL and Copy button.
-pub fn cards_should_stack(ui: &Ui) -> bool {
-    const MIN_COLUMN: f32 = 520.0;
-    ui.available_width() < MIN_COLUMN * 2.0 + CARD_GAP
-}
+const MIN_COLUMN: f32 = 520.0;
 
 pub fn responsive_card_pair(
     ui: &mut Ui,
     id: &str,
+    draw: impl FnMut(&mut Ui, bool, f32) -> f32,
+) {
+    responsive_card_pair_min(ui, id, MIN_COLUMN, draw);
+}
+
+/// Stack a pair of cards when each column would be narrower than `min_column`.
+pub fn responsive_card_pair_min(
+    ui: &mut Ui,
+    id: &str,
+    min_column: f32,
     mut draw: impl FnMut(&mut Ui, bool, f32) -> f32,
 ) {
-    if cards_should_stack(ui) {
+    if ui.available_width() < min_column * 2.0 + CARD_GAP {
         let _ = draw(ui, true, 0.0);
         card_gap(ui);
         let _ = draw(ui, false, 0.0);
@@ -322,7 +336,7 @@ pub fn inset_group(ui: &mut Ui, theme: Theme, add_contents: impl FnOnce(&mut Ui)
 }
 
 pub fn note(ui: &mut Ui, theme: Theme, text: &str) {
-    ui.label(egui::RichText::new(text).size(12.0).color(theme.muted));
+    ui.add(egui::Label::new(egui::RichText::new(text).size(12.0).color(theme.muted)).wrap());
 }
 
 pub fn check_item(
@@ -762,7 +776,7 @@ pub fn select_box<R>(
 ) -> Option<R> {
     let popup_id = ui.make_persistent_id(id);
     let open = ui.memory(|mem| mem.is_popup_open(popup_id));
-    let width = 220.0;
+    let width = fitted_width(ui, 220.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
     let hovered = ui.is_enabled() && response.hovered();
     let stroke = if open {
@@ -820,7 +834,7 @@ pub fn combo_box<R>(
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
     let mut result = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         icon(ui, glyph, 16.0, theme.muted);
         ui.label(egui::RichText::new(label).size(13.0).color(theme.muted));
         result = select_box(ui, theme, id, selected, tooltip, add_contents);
@@ -839,6 +853,11 @@ pub fn slider<Num: egui::emath::Numeric>(
     let min = range.start().to_f64();
     let max = range.end().to_f64();
     let mut current = (*value).to_f64();
+    let width = if ui.available_width() < 48.0 {
+        width
+    } else {
+        width.min(ui.available_width())
+    };
     let (rect, mut response) =
         ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click_and_drag());
     let track_left = rect.left() + 8.0;
@@ -927,7 +946,7 @@ pub fn graphic_eq(
         return EqEdit::default();
     }
 
-    let width = ui.available_width().max(220.0);
+    let width = ui.available_width().max(160.0);
     let scale_w = 52.0;
     let track_pad = 8.0;
     let track_h = 168.0;
@@ -1097,11 +1116,12 @@ pub fn graphic_eq(
 }
 
 pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str, tooltip: &str) -> Response {
+    let width = fitted_width(ui, 220.0);
     let response = ui.add(
         egui::TextEdit::singleline(text)
             .hint_text(hint)
-            .desired_width(220.0)
-            .min_size(Vec2::new(220.0, 32.0))
+            .desired_width(width)
+            .min_size(Vec2::new(width, 32.0))
             .margin(egui::Margin::symmetric(12.0, 6.0)),
     );
     tip(response, tooltip)
