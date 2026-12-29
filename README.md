@@ -56,6 +56,7 @@ The standalone executable will be output to `target\release\RazerControl.exe`.
 
 - Run `RazerControl.exe` normally to open the control window.
 - Run `RazerControl.exe --minimized` to apply saved settings and start silently in the system tray.
+- Starting RazerControl again brings the existing window forward instead of opening a second copy.
 - Minimizing the window hides it to the system tray; click the tray icon to restore it or right-click to switch audio outputs / exit.
 
 ## License

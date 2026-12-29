@@ -27,7 +27,9 @@ use widgets::*;
 use win_audio::{AudioEndpointState, AudioFlow};
 use win_camera::KiyoXState;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, LPARAM, WPARAM};
+use windows::Win32::Foundation::{
+    GetLastError, SetLastError, ERROR_ALREADY_EXISTS, HANDLE, LPARAM, WIN32_ERROR, WPARAM,
+};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD,
     REG_SZ, REG_VALUE_TYPE,
@@ -4672,13 +4674,27 @@ fn about_lib_row(
     clicked
 }
 
-fn main() -> eframe::Result<()> {
-    let _single_instance_mutex = unsafe {
-        let handle = CreateMutexW(None, true, w!("Local\\RazerControlSingleInstanceMutex"));
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(tray_hwnd) =
-                FindWindowW(w!("RazerControlTrayClass"), w!("RazerControlTray"))
-            {
+fn claim_instance_mutex(name: PCWSTR) -> Result<HANDLE, bool> {
+    unsafe {
+        SetLastError(WIN32_ERROR(0));
+        match CreateMutexW(None, true, name) {
+            Ok(handle) if GetLastError() == ERROR_ALREADY_EXISTS => {
+                let _ = windows::Win32::Foundation::CloseHandle(handle);
+                Err(true)
+            }
+            Ok(handle) => Ok(handle),
+            Err(_) => Err(false),
+        }
+    }
+}
+
+fn activate_existing_instance() {
+    unsafe {
+        for (class_name, window_name) in [
+            (w!("RazerControlTrayClass"), w!("RazerControlTray")),
+            (w!("RazerFuncCtrlTrayClass"), w!("RazerFuncCtrlTray")),
+        ] {
+            if let Ok(tray_hwnd) = FindWindowW(class_name, window_name) {
                 if !tray_hwnd.0.is_null() {
                     let _ = PostMessageW(
                         tray_hwnd,
@@ -4686,22 +4702,46 @@ fn main() -> eframe::Result<()> {
                         WPARAM(tray::ID_TRAY_SHOW),
                         LPARAM(0),
                     );
-                    return Ok(());
+                    return;
                 }
             }
-            if let Ok(hwnd) = FindWindowW(
-                None,
-                w!("RazerControl"),
-            ) {
+        }
+        for title in [
+            w!("RazerControl"),
+            w!("Razer Functional Control (No RGB)"),
+            w!("Razer Functional Control"),
+        ] {
+            if let Ok(hwnd) = FindWindowW(None, title) {
                 if !hwnd.0.is_null() {
                     let _ = ShowWindow(hwnd, SW_SHOW);
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                     let _ = SetForegroundWindow(hwnd);
+                    return;
                 }
             }
+        }
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    // Keep both names so a renamed build and the older exe cannot run together.
+    let _instance_mutexes = {
+        let mut claimed = Vec::new();
+        let mut already_running = false;
+        for name in [
+            w!("Local\\RazerControlSingleInstanceMutex"),
+            w!("Local\\RazerFuncCtrlSingleInstanceMutex"),
+        ] {
+            match claim_instance_mutex(name) {
+                Ok(handle) => claimed.push(handle),
+                Err(_) => already_running = true,
+            }
+        }
+        if already_running {
+            activate_existing_instance();
             return Ok(());
         }
-        handle
+        claimed
     };
 
     std::panic::set_hook(Box::new(|info| {
