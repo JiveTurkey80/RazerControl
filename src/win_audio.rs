@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use windows::core::{GUID, HRESULT, PCWSTR};
 
 const RPC_E_CHANGED_MODE_HR: HRESULT = HRESULT(0x80010106u32 as i32);
-const ENDPOINT_CACHE_TTL: Duration = Duration::from_millis(400);
+const ENDPOINT_CACHE_TTL: Duration = Duration::from_secs(2);
 
 struct EndpointCache {
     filled_at: Instant,
@@ -104,6 +104,12 @@ fn enumerate_flow(flow: AudioFlow) -> Result<Vec<(String, IMMDevice)>, String> {
         }
     }
     Ok(devices)
+}
+
+pub fn invalidate_endpoint_cache() {
+    ENDPOINT_CACHE.with(|cache| {
+        *cache.borrow_mut() = None;
+    });
 }
 
 fn refresh_endpoint_cache() -> Result<(), String> {

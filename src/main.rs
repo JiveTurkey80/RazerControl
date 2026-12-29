@@ -1061,6 +1061,7 @@ impl RazerControlApp {
     }
 
     fn refresh_audio_endpoints(&mut self) {
+        win_audio::invalidate_endpoint_cache();
         if let Ok(st) = win_audio::get_endpoint_state("Leviathan V2 X", AudioFlow::Render) {
             self.leviathan_audio = st;
         }
@@ -1080,7 +1081,17 @@ impl RazerControlApp {
     }
 
     fn refresh_camera(&mut self) {
-        win_camera::invalidate_kiyo_x_cache();
+        self.load_camera(false);
+    }
+
+    fn rescan_camera(&mut self) {
+        self.load_camera(true);
+    }
+
+    fn load_camera(&mut self, force: bool) {
+        if force {
+            win_camera::invalidate_kiyo_x_cache();
+        }
         match win_camera::query_kiyo_x() {
             Ok(st) => self.kiyo_x = st,
             Err(e) => self.add_log(format!("Kiyo X query error: {e}")),
@@ -1206,11 +1217,11 @@ impl RazerControlApp {
         }
 
         self.refresh_audio_endpoints();
-        // DirectShow BindToObject on every 2s scan can stall the UI, and it also
-        // overwrites camera sliders while they are being dragged.
+        // DirectShow BindToObject can stall the window, so only reopen the camera
+        // when the user asks for a scan or the USB camera appears or disappears.
         let kiyo_hid = s.kiyo_x;
         if log || kiyo_hid != self.kiyo_hid_present {
-            self.refresh_camera();
+            self.rescan_camera();
         }
         self.kiyo_hid_present = kiyo_hid;
 
@@ -2084,13 +2095,14 @@ impl RazerControlApp {
         ) {
             self.active_tab = Tab::About;
         }
-        if self.active_tab != prev_tab
-            && (self.active_tab == Tab::Audio || self.active_tab == Tab::Mic)
-        {
-            self.refresh_audio_endpoints();
-        }
         if self.active_tab != prev_tab && self.active_tab == Tab::Webcam {
-            self.refresh_camera();
+            // Reuse the camera already opened at startup. Opening it again here
+            // is what made a tab click freeze the window.
+            if self.status.kiyo_x || self.kiyo_x.found {
+                self.refresh_camera();
+            } else {
+                self.sync_preview_camera();
+            }
         }
     }
 
@@ -2737,7 +2749,7 @@ impl RazerControlApp {
                 )
                 .clicked()
                 {
-                    self.refresh_camera();
+                    self.rescan_camera();
                 }
             });
             return;
@@ -2769,7 +2781,7 @@ impl RazerControlApp {
             )
             .clicked()
             {
-                self.refresh_camera();
+                self.rescan_camera();
                 if self.kiyo_x.found {
                     self.add_log("Refreshed Kiyo X settings from hardware.".to_string());
                 }

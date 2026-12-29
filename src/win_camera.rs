@@ -12,17 +12,19 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, IEnumMoniker, IMoniker, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use windows::core::{w, Interface, GUID, HRESULT, PCWSTR, VARIANT};
 
 thread_local! {
     static KIYO_FILTER: RefCell<Option<(String, IBaseFilter)>> = const { RefCell::new(None) };
+    static KIYO_SCANNED: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn invalidate_kiyo_x_cache() {
     KIYO_FILTER.with(|slot| {
         *slot.borrow_mut() = None;
     });
+    KIYO_SCANNED.with(|scanned| scanned.set(false));
 }
 
 const CLSID_SYSTEM_DEVICE_ENUM: GUID = GUID::from_u128(0x62BE5D10_60EB_11D0_BD3B_00A0C911CE86);
@@ -195,6 +197,11 @@ fn find_kiyo_x_filter() -> Result<Option<(String, IBaseFilter)>, String> {
     if let Some(cached) = KIYO_FILTER.with(|slot| slot.borrow().clone()) {
         return Ok(Some(cached));
     }
+    // A miss stays cached until an explicit rescan. Walking DirectShow again on
+    // every Webcam tab click can stall the window for seconds.
+    if KIYO_SCANNED.with(|scanned| scanned.get()) {
+        return Ok(None);
+    }
     ensure_com_init();
 
     unsafe {
@@ -209,9 +216,11 @@ fn find_kiyo_x_filter() -> Result<Option<(String, IBaseFilter)>, String> {
             0,
         );
         if hr.is_err() {
+            KIYO_SCANNED.with(|scanned| scanned.set(true));
             return Ok(None);
         }
         let Some(enum_moniker) = enum_moniker else {
+            KIYO_SCANNED.with(|scanned| scanned.set(true));
             return Ok(None);
         };
 
@@ -241,12 +250,13 @@ fn find_kiyo_x_filter() -> Result<Option<(String, IBaseFilter)>, String> {
                 KIYO_FILTER.with(|slot| {
                     *slot.borrow_mut() = Some((friendly.clone(), filter.clone()));
                 });
+                KIYO_SCANNED.with(|scanned| scanned.set(true));
                 return Ok(Some((friendly, filter)));
             }
         }
     }
 
-    invalidate_kiyo_x_cache();
+    KIYO_SCANNED.with(|scanned| scanned.set(true));
     Ok(None)
 }
 
