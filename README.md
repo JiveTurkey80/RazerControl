@@ -26,8 +26,8 @@ This project is licensed under the MIT license and is not officially endorsed by
   - DirectShow UVC hardware controls (Brightness, Contrast, Saturation, White Balance, Sharpness, Exposure, Focus, Zoom, etc.) with Auto/Manual toggles
   - Save, apply, and delete custom camera profiles
 - **Optional Chroma RGB Control:**
-  - Starts **disabled** on every launch so it won't conflict with external RGB controllers (e.g., RGBJunkie / OpenRGB)
-  - Supports brightness and basic effects (`Off`, `Static`, `Breathing`, `Spectrum Cycle`, `Wave`, `Reactive`) when manually enabled
+  - Remembers whether Chroma Control was on or off, plus the last target, effect, color, brightness, and wave direction
+  - Supports brightness and basic effects (`Off`, `Static`, `Breathing`, `Spectrum Cycle`, `Wave`, `Reactive`) when enabled
 - **Start with Windows:** Optional `HKCU\...\Run` autostart toggle (launches `--minimized`). Settings persist in `%APPDATA%\RazerControl\config.json` (automatically migrated from `%APPDATA%\razer-func-ctrl\config.json` if present).
 - **Missing device preview:** In a debug build, Settings can show pages for devices that are not connected. Those pages stay marked not found, and their controls do not send hardware commands. Release builds hide this option and ignore it.
 
@@ -56,6 +56,7 @@ The standalone executable will be output to `target\release\RazerControl.exe`.
 
 - Run `RazerControl.exe` normally to open the control window.
 - Run `RazerControl.exe --minimized` to apply saved settings and start silently in the system tray.
+- Starting RazerControl again brings the existing window forward instead of opening a second copy.
 - Minimizing the window hides it to the system tray; click the tray icon to restore it or right-click to switch audio outputs / exit.
 
 ## License

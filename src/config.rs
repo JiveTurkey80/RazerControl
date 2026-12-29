@@ -1,11 +1,18 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Storage::FileSystem::{
+    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
     HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
 };
-use windows::core::w;
+
+static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PollingRate {
@@ -163,27 +170,78 @@ fn legacy_config_path() -> Option<PathBuf> {
     Some(PathBuf::from(appdata).join("razer-func-ctrl").join("config.json"))
 }
 
-pub fn load_config() -> AppConfig {
-    let Some(path) = config_path() else {
-        return AppConfig::default();
-    };
-    let (bytes, migrated) = match fs::read(&path) {
-        Ok(b) => (b, false),
-        Err(_) => {
-            let Some(legacy) = legacy_config_path() else {
-                return AppConfig::default();
-            };
-            let Ok(b) = fs::read(&legacy) else {
-                return AppConfig::default();
-            };
-            (b, true)
-        }
-    };
-    let mut cfg: AppConfig = serde_json::from_slice(&bytes).unwrap_or_default();
+pub fn normalize_config(cfg: &mut AppConfig) {
     clamp_eq_bands(&mut cfg.custom_eq_db);
     for preset in &mut cfg.eq_custom_presets {
         clamp_eq_bands(&mut preset.bands);
     }
+    cfg.chroma_brightness = cfg.chroma_brightness.min(100);
+    if cfg.chroma_target.trim().is_empty() {
+        cfg.chroma_target = "all".to_string();
+    }
+    if !cfg.log_panel_height.is_finite() {
+        cfg.log_panel_height = 148.0;
+    }
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    path.with_file_name("config.json.bak")
+}
+
+fn temp_path(path: &Path) -> PathBuf {
+    path.with_file_name("config.json.tmp")
+}
+
+fn parse_config_bytes(bytes: &[u8]) -> Option<AppConfig> {
+    let mut cfg: AppConfig = serde_json::from_slice(bytes).ok()?;
+    normalize_config(&mut cfg);
+    Some(cfg)
+}
+
+fn read_config_file(path: &Path) -> Option<AppConfig> {
+    let bytes = fs::read(path).ok()?;
+    parse_config_bytes(&bytes)
+}
+
+fn wide_path(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn replace_file(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    let tmp_w = wide_path(tmp);
+    let dest_w = wide_path(dest);
+    unsafe {
+        MoveFileExW(
+            PCWSTR(tmp_w.as_ptr()),
+            PCWSTR(dest_w.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+    }
+}
+
+pub fn load_config() -> AppConfig {
+    let (cfg, migrated) = {
+        let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(path) = config_path() else {
+            return AppConfig::default();
+        };
+        if let Some(cfg) = read_config_file(&path) {
+            (cfg, false)
+        } else if let Some(cfg) = read_config_file(&backup_path(&path)) {
+            (cfg, false)
+        } else if let Some(legacy) = legacy_config_path() {
+            if let Some(cfg) = read_config_file(&legacy) {
+                (cfg, true)
+            } else if let Some(cfg) = read_config_file(&backup_path(&legacy)) {
+                (cfg, true)
+            } else {
+                (AppConfig::default(), false)
+            }
+        } else {
+            (AppConfig::default(), false)
+        }
+    };
     if migrated {
         save_config(&cfg);
     }
@@ -191,14 +249,30 @@ pub fn load_config() -> AppConfig {
 }
 
 pub fn save_config(cfg: &AppConfig) {
+    let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(path) = config_path() else {
         return;
     };
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if let Ok(json) = serde_json::to_string_pretty(cfg) {
-        let _ = fs::write(&path, json);
+    let mut cfg = cfg.clone();
+    normalize_config(&mut cfg);
+    let Ok(json) = serde_json::to_string_pretty(&cfg) else {
+        return;
+    };
+    let tmp = temp_path(&path);
+    if fs::write(&tmp, json).is_err() {
+        return;
+    }
+    if path.exists() {
+        let _ = fs::copy(&path, backup_path(&path));
+    }
+    if replace_file(&tmp, &path).is_err() {
+        if let Ok(bytes) = fs::read(&tmp) {
+            let _ = fs::write(&path, bytes);
+        }
+        let _ = fs::remove_file(&tmp);
     }
 }
 

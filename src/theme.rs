@@ -256,6 +256,8 @@ impl Theme {
         style.spacing.icon_width = 18.0;
         style.spacing.icon_width_inner = 12.0;
         style.spacing.icon_spacing = 8.0;
+        style.spacing.scroll.floating = false;
+        style.spacing.scroll.bar_width = 8.0;
         style.visuals = ctx.style().visuals.clone();
         style.text_styles.insert(
             TextStyle::Small,

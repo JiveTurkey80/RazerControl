@@ -26,12 +26,18 @@ use theme::{Theme, ThemeWatch};
 use widgets::*;
 use win_audio::{AudioEndpointState, AudioFlow};
 use win_camera::KiyoXState;
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, LPARAM, WPARAM};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{
+    GetLastError, SetLastError, ERROR_ALREADY_EXISTS, HANDLE, LPARAM, WIN32_ERROR, WPARAM,
+};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD,
+    REG_SZ, REG_VALUE_TYPE,
+};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, PostMessageW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW, WM_COMMAND,
 };
-use windows::core::w;
 
 // Vendor & Product IDs
 const RAZER_VID: u16 = 0x1532;
@@ -197,6 +203,162 @@ fn polling_label(r: PollingRate) -> &'static str {
     }
 }
 
+fn on_off(value: bool) -> &'static str {
+    if value {
+        "on"
+    } else {
+        "off"
+    }
+}
+
+fn found_label(value: bool) -> &'static str {
+    if value {
+        "connected"
+    } else {
+        "not found"
+    }
+}
+
+fn audio_endpoint_line(name: &str, state: &AudioEndpointState) -> String {
+    if state.found {
+        format!(
+            "  {name}: found, {:.0}%, muted {}",
+            state.volume_pct,
+            if state.muted { "yes" } else { "no" }
+        )
+    } else {
+        format!("  {name}: not found")
+    }
+}
+
+fn windows_os_line() -> String {
+    const KEY: windows::core::PCWSTR = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+    let mut product = read_hklm_string(KEY, w!("ProductName")).unwrap_or_else(|| "Windows".to_string());
+    let build = read_hklm_string(KEY, w!("CurrentBuildNumber"))
+        .or_else(|| read_hklm_string(KEY, w!("CurrentBuild")))
+        .unwrap_or_default();
+    let display = read_hklm_string(KEY, w!("DisplayVersion"))
+        .or_else(|| read_hklm_string(KEY, w!("ReleaseId")));
+    let ubr = read_hklm_dword(KEY, w!("UBR"));
+    if build.parse::<u32>().unwrap_or(0) >= 22000 {
+        product = product.replace("Windows 10", "Windows 11");
+    }
+
+    let mut parts = vec![product];
+    if let Some(display) = display.filter(|value| !value.is_empty()) {
+        parts.push(display);
+    }
+    if !build.is_empty() {
+        parts.push(match ubr {
+            Some(ubr) => format!("build {build}.{ubr}"),
+            None => format!("build {build}"),
+        });
+    }
+    format!("{} ({})", parts.join(", "), std::env::consts::ARCH)
+}
+
+fn razer_hid_lines() -> Vec<String> {
+    match hid_api().lock() {
+        Ok(mut guard) => match guard.as_mut() {
+            Ok(api) => {
+                let _ = api.refresh_devices();
+                let mut lines = Vec::new();
+                for device in api.device_list() {
+                    if device.vendor_id() != RAZER_VID {
+                        continue;
+                    }
+                    let product = device
+                        .product_string()
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or("unknown");
+                    lines.push(format!(
+                        "  {:04X}:{:04X} if {}  {}",
+                        device.vendor_id(),
+                        device.product_id(),
+                        device.interface_number(),
+                        product
+                    ));
+                }
+                if lines.is_empty() {
+                    vec!["  none".to_string()]
+                } else {
+                    lines
+                }
+            }
+            Err(err) => vec![format!("  HID error: {err}")],
+        },
+        Err(_) => vec!["  HID lock error".to_string()],
+    }
+}
+
+fn read_hklm_string(subkey: PCWSTR, name: PCWSTR) -> Option<String> {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey, 0, KEY_READ, &mut hkey).is_err() {
+            return None;
+        }
+        let mut kind = REG_VALUE_TYPE::default();
+        let mut size = 0u32;
+        if RegQueryValueExW(hkey, name, None, Some(&mut kind), None, Some(&mut size)).is_err()
+            || size < 2
+            || kind != REG_SZ
+        {
+            let _ = RegCloseKey(hkey);
+            return None;
+        }
+        let words = ((size as usize) + 1) / 2;
+        let mut buf = vec![0u16; words.max(1)];
+        let mut byte_size = (buf.len() * 2) as u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            name,
+            None,
+            Some(&mut kind),
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut byte_size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        if !ok || kind != REG_SZ {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let text = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+}
+
+fn read_hklm_dword(subkey: PCWSTR, name: PCWSTR) -> Option<u32> {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey, 0, KEY_READ, &mut hkey).is_err() {
+            return None;
+        }
+        let mut kind = REG_VALUE_TYPE::default();
+        let mut data = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            name,
+            None,
+            Some(&mut kind),
+            Some(&mut data as *mut u32 as *mut u8),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        if ok && kind == REG_DWORD {
+            Some(data)
+        } else {
+            None
+        }
+    }
+}
+
 fn polling_byte(r: PollingRate) -> u8 {
     match r {
         PollingRate::Hz125 => 0x40,
@@ -351,6 +513,7 @@ struct RazerControlApp {
     custom_accent: [u8; 3],
     backup_status: String,
     last_device_scan: Instant,
+    kiyo_hid_present: bool,
 
     about_clone_ssh: bool,
     about_show_icons: bool,
@@ -441,6 +604,7 @@ impl Default for RazerControlApp {
             custom_accent: theme::parse_accent(&cfg.custom_accent),
             backup_status: String::new(),
             last_device_scan: Instant::now(),
+            kiyo_hid_present: false,
 
             about_clone_ssh: false,
             about_show_icons: false,
@@ -666,13 +830,20 @@ fn send_razer_command(
         .map_err(|_| "HID lock poisoned".to_string())?;
     let api = guard.as_mut().map_err(|e| e.clone())?;
 
-    let _ = api.refresh_devices();
     let packet = build_razer_packet(report_id, cmd_class, cmd_id, args);
 
     let mut candidates: Vec<_> = api
         .device_list()
         .filter(|d| d.vendor_id() == RAZER_VID && d.product_id() == pid)
         .collect();
+
+    if candidates.is_empty() {
+        let _ = api.refresh_devices();
+        candidates = api
+            .device_list()
+            .filter(|d| d.vendor_id() == RAZER_VID && d.product_id() == pid)
+            .collect();
+    }
 
     if candidates.is_empty() {
         return Err(format!("Device 1532:{pid:04X} not found"));
@@ -890,6 +1061,7 @@ impl RazerControlApp {
     }
 
     fn refresh_audio_endpoints(&mut self) {
+        win_audio::invalidate_endpoint_cache();
         if let Ok(st) = win_audio::get_endpoint_state("Leviathan V2 X", AudioFlow::Render) {
             self.leviathan_audio = st;
         }
@@ -909,6 +1081,17 @@ impl RazerControlApp {
     }
 
     fn refresh_camera(&mut self) {
+        self.load_camera(false);
+    }
+
+    fn rescan_camera(&mut self) {
+        self.load_camera(true);
+    }
+
+    fn load_camera(&mut self, force: bool) {
+        if force {
+            win_camera::invalidate_kiyo_x_cache();
+        }
         match win_camera::query_kiyo_x() {
             Ok(st) => self.kiyo_x = st,
             Err(e) => self.add_log(format!("Kiyo X query error: {e}")),
@@ -996,9 +1179,6 @@ impl RazerControlApp {
         if !self.tab_visible(self.active_tab) {
             self.active_tab = self.first_visible_tab();
         }
-        if !self.chroma_target_visible(self.chroma_target) {
-            self.chroma_target = ChromaTarget::All;
-        }
     }
 
     fn scan_devices(&mut self, log: bool) {
@@ -1037,7 +1217,13 @@ impl RazerControlApp {
         }
 
         self.refresh_audio_endpoints();
-        self.refresh_camera();
+        // DirectShow BindToObject can stall the window, so only reopen the camera
+        // when the user asks for a scan or the USB camera appears or disappears.
+        let kiyo_hid = s.kiyo_x;
+        if log || kiyo_hid != self.kiyo_hid_present {
+            self.rescan_camera();
+        }
+        self.kiyo_hid_present = kiyo_hid;
 
         if self.leviathan_audio.found {
             s.leviathan = true;
@@ -1122,7 +1308,7 @@ impl RazerControlApp {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(format!("Delete the custom preset \"{name}\"?"));
+                ui.add(egui::Label::new(format!("Delete the custom preset \"{name}\"?")).wrap());
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if secondary_button(
@@ -1185,7 +1371,7 @@ impl RazerControlApp {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(format!("Overwrite the custom preset \"{name}\"?"));
+                ui.add(egui::Label::new(format!("Overwrite the custom preset \"{name}\"?")).wrap());
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if secondary_button(
@@ -1324,8 +1510,8 @@ impl RazerControlApp {
                 0x05,
                 &[b],
             );
-            self.save_cfg();
         }
+        self.save_cfg();
     }
 
     fn apply_eq_preset(&mut self) {
@@ -1410,7 +1596,7 @@ impl RazerControlApp {
                     muted: false,
                 };
                 ui.add_enabled_ui(false, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         icon(ui, ICON_VOLUME_UP, 16.0, self.theme.muted);
                         ui.label(
                             egui::RichText::new(label)
@@ -1453,7 +1639,7 @@ impl RazerControlApp {
             return;
         }
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             icon(
                 ui,
                 if state.muted {
@@ -1569,129 +1755,61 @@ impl eframe::App for RazerControlApp {
                 });
 
                 ui.add_space(12.0);
-                let prev_tab = self.active_tab;
-                ui.spacing_mut().item_spacing.y = 4.0;
-                if self.tab_visible(Tab::Audio)
-                    && nav_item(
-                        ui,
-                        theme,
-                        self.active_tab == Tab::Audio,
-                        ICON_SPEAKER,
-                        "Audio",
-                        "Open speaker, headset, and Windows output controls.",
-                    )
-                {
-                    self.active_tab = Tab::Audio;
-                }
-                if self.tab_visible(Tab::Keyboard)
-                    && nav_item(
-                        ui,
-                        theme,
-                        self.active_tab == Tab::Keyboard,
-                        ICON_KEYBOARD,
-                        "BlackWidow V3",
-                        "Open BlackWidow V3 game mode and polling controls.",
-                    )
-                {
-                    self.active_tab = Tab::Keyboard;
-                }
-                if self.tab_visible(Tab::Mic)
-                    && nav_item(
-                        ui,
-                        theme,
-                        self.active_tab == Tab::Mic,
-                        ICON_MIC,
-                        "Seiren V3 Mini",
-                        "Open Seiren V3 Mini gain and mute controls.",
-                    )
-                {
-                    self.active_tab = Tab::Mic;
-                }
-                if self.tab_visible(Tab::Webcam)
-                    && nav_item(
-                        ui,
-                        theme,
-                        self.active_tab == Tab::Webcam,
-                        ICON_VIDEOCAM,
-                        "Kiyo X",
-                        "Open Kiyo X camera controls and saved profiles.",
-                    )
-                {
-                    self.active_tab = Tab::Webcam;
-                }
-                if self.tab_visible(Tab::Chroma)
-                    && nav_item(
-                        ui,
-                        theme,
-                        self.active_tab == Tab::Chroma,
-                        ICON_PALETTE,
-                        "Chroma RGB",
-                        "Open optional Chroma lighting controls.",
-                    )
-                {
-                    self.active_tab = Tab::Chroma;
-                }
-                if nav_item(
-                    ui,
-                    theme,
-                    self.active_tab == Tab::Settings,
-                    ICON_SETTINGS,
-                    "Settings",
-                    "Open startup, tray, appearance, and backup settings.",
-                ) {
-                    self.active_tab = Tab::Settings;
-                }
-                if nav_item(
-                    ui,
-                    theme,
-                    self.active_tab == Tab::About,
-                    ICON_INFO,
-                    "About",
-                    "Open version, repository, license, and library details.",
-                ) {
-                    self.active_tab = Tab::About;
-                }
-                if self.active_tab != prev_tab
-                    && (self.active_tab == Tab::Audio || self.active_tab == Tab::Mic)
-                {
-                    self.refresh_audio_endpoints();
-                }
-
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    ui.add_space(4.0);
-                    if self.show_missing(self.status.base_station_v2) {
-                        status_row(ui, theme, ICON_RADIO, "Base Station V2", self.status.base_station_v2);
-                    }
-                    if self.show_missing(self.status.kiyo_x) {
-                        status_row(ui, theme, ICON_VIDEOCAM, "Kiyo X", self.status.kiyo_x);
-                    }
-                    if self.show_missing(self.status.seiren_v3_mini) {
-                        status_row(ui, theme, ICON_MIC, "Seiren V3 Mini", self.status.seiren_v3_mini);
-                    }
-                    if self.show_missing(self.status.kraken) {
-                        status_row(ui, theme, ICON_HEADPHONES, "Kraken Ultimate", self.status.kraken);
-                    }
-                    if self.status.leviathan {
-                        status_row(ui, theme, ICON_SPEAKER, "Leviathan V2 X", true);
-                    }
-                    if self.show_missing(self.status.blackwidow) {
-                        status_row(ui, theme, ICON_KEYBOARD, "BlackWidow V3", self.status.blackwidow);
-                    }
-                    if !self.status.any() && !self.preview_active() {
-                        ui.label(
-                            egui::RichText::new("No Razer devices found")
-                                .size(12.0)
-                                .color(theme.muted),
+                let nav_count = [
+                    Tab::Audio,
+                    Tab::Keyboard,
+                    Tab::Mic,
+                    Tab::Webcam,
+                    Tab::Chroma,
+                ]
+                .into_iter()
+                .filter(|tab| self.tab_visible(*tab))
+                .count()
+                    + 2;
+                let status_count = [
+                    self.show_missing(self.status.blackwidow),
+                    self.status.leviathan,
+                    self.show_missing(self.status.kraken),
+                    self.show_missing(self.status.seiren_v3_mini),
+                    self.show_missing(self.status.kiyo_x),
+                    self.show_missing(self.status.base_station_v2),
+                    !self.status.any() && !self.preview_active(),
+                ]
+                .into_iter()
+                .filter(|shown| *shown)
+                .count()
+                .max(1);
+                let needed_height =
+                    8.0 + nav_count as f32 * 40.0 + 36.0 + status_count as f32 * 24.0;
+                if ui.available_height() < needed_height {
+                    egui::ScrollArea::vertical()
+                        .id_salt("sidebar_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            self.draw_sidebar_nav(ui, theme);
+                            ui.add_space(12.0);
+                            ui.painter().hline(
+                                ui.max_rect().x_range(),
+                                ui.cursor().top(),
+                                egui::Stroke::new(1.0_f32, theme.border),
+                            );
+                            ui.add_space(12.0);
+                            self.draw_sidebar_status(ui, theme);
+                        });
+                } else {
+                    self.draw_sidebar_nav(ui, theme);
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                        ui.add_space(4.0);
+                        self.draw_sidebar_status_bottom_up(ui, theme);
+                        ui.add_space(12.0);
+                        let footer_top = ui.cursor().top();
+                        ui.painter().hline(
+                            ui.max_rect().x_range(),
+                            footer_top,
+                            egui::Stroke::new(1.0_f32, theme.border),
                         );
-                    }
-                    ui.add_space(12.0);
-                    let footer_top = ui.cursor().top();
-                    ui.painter().hline(
-                        ui.max_rect().x_range(),
-                        footer_top,
-                        egui::Stroke::new(1.0_f32, theme.border),
-                    );
-                });
+                    });
+                }
             });
 
         let log_was_collapsed = self.log_collapsed;
@@ -1772,11 +1890,14 @@ impl eframe::App for RazerControlApp {
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             for line in &self.log {
-                                ui.label(
-                                    egui::RichText::new(line)
-                                        .monospace()
-                                        .size(12.0)
-                                        .color(theme.muted),
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(line)
+                                            .monospace()
+                                            .size(12.0)
+                                            .color(theme.muted),
+                                    )
+                                    .wrap(),
                                 );
                             }
                         });
@@ -1807,56 +1928,56 @@ impl eframe::App for RazerControlApp {
                     }),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.active_tab == Tab::About {
-                            if secondary_button(
-                                ui,
-                                theme,
-                                ICON_CONTENT_COPY,
-                                "Copy System Info",
-                                "Copy the RazerControl version and this PC's config path.",
-                            )
-                            .clicked()
-                            {
-                                ctx.copy_text(self.system_info_text());
-                                self.add_log("Copied system info.".to_string());
+                let header_narrow = ui.available_width() < 560.0;
+                let show_page_action = self.active_tab != Tab::Settings;
+                if header_narrow {
+                    page_header(
+                        ui,
+                        theme,
+                        page_icon(self.active_tab),
+                        page_title(self.active_tab),
+                        &self.page_subtitle_text(),
+                    );
+                    if show_page_action {
+                        ui.add_space(8.0);
+                        self.draw_page_action(ui, ctx, theme);
+                    }
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if show_page_action {
+                                self.draw_page_action(ui, ctx, theme);
                             }
-                        } else if self.active_tab != Tab::Settings
-                            && secondary_button(
-                                ui,
-                                theme,
-                                ICON_REFRESH,
-                                "Refresh Devices",
-                                "Scan USB, audio, and camera devices again.",
-                            )
-                            .clicked()
-                        {
-                            self.refresh_devices();
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.vertical(|ui| {
-                                page_header(
-                                    ui,
-                                    theme,
-                                    page_icon(self.active_tab),
-                                    page_title(self.active_tab),
-                                    &self.page_subtitle_text(),
-                                );
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.vertical(|ui| {
+                                    page_header(
+                                        ui,
+                                        theme,
+                                        page_icon(self.active_tab),
+                                        page_title(self.active_tab),
+                                        &self.page_subtitle_text(),
+                                    );
+                                });
                             });
                         });
                     });
-                });
+                }
                 ui.add_space(16.0);
-                egui::ScrollArea::vertical().show(ui, |ui| match self.active_tab {
-                    Tab::Keyboard => self.ui_keyboard(ui),
-                    Tab::Audio => self.ui_audio(ui),
-                    Tab::Mic => self.ui_mic(ui),
-                    Tab::Webcam => self.ui_webcam(ui),
-                    Tab::Chroma => self.ui_chroma(ui),
-                    Tab::Settings => self.ui_settings(ui, ctx),
-                    Tab::About => self.ui_about(ui, ctx),
-                });
+                egui::ScrollArea::vertical()
+                    .id_salt("page_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_max_width(ui.available_width());
+                        match self.active_tab {
+                            Tab::Keyboard => self.ui_keyboard(ui),
+                            Tab::Audio => self.ui_audio(ui),
+                            Tab::Mic => self.ui_mic(ui),
+                            Tab::Webcam => self.ui_webcam(ui),
+                            Tab::Chroma => self.ui_chroma(ui),
+                            Tab::Settings => self.ui_settings(ui, ctx),
+                            Tab::About => self.ui_about(ui, ctx),
+                        }
+                    });
             });
 
         theme.apply_titlebar();
@@ -1864,6 +1985,195 @@ impl eframe::App for RazerControlApp {
 }
 
 impl RazerControlApp {
+    fn draw_page_action(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, theme: Theme) {
+        if self.active_tab == Tab::About {
+            if secondary_button(
+                ui,
+                theme,
+                ICON_CONTENT_COPY,
+                "Copy System Info",
+                "Copy the version, Windows build, devices, settings, and recent log for a bug report.",
+            )
+            .clicked()
+            {
+                ctx.copy_text(self.system_info_text());
+                self.add_log("Copied system info.".to_string());
+            }
+        } else if secondary_button(
+            ui,
+            theme,
+            ICON_REFRESH,
+            "Refresh Devices",
+            "Scan USB, audio, and camera devices again.",
+        )
+        .clicked()
+        {
+            self.refresh_devices();
+        }
+    }
+
+    fn draw_sidebar_nav(&mut self, ui: &mut egui::Ui, theme: Theme) {
+        let prev_tab = self.active_tab;
+        ui.spacing_mut().item_spacing.y = 4.0;
+        if self.tab_visible(Tab::Audio)
+            && nav_item(
+                ui,
+                theme,
+                self.active_tab == Tab::Audio,
+                ICON_SPEAKER,
+                "Audio",
+                "Open speaker, headset, and Windows output controls.",
+            )
+        {
+            self.active_tab = Tab::Audio;
+        }
+        if self.tab_visible(Tab::Keyboard)
+            && nav_item(
+                ui,
+                theme,
+                self.active_tab == Tab::Keyboard,
+                ICON_KEYBOARD,
+                "BlackWidow V3",
+                "Open BlackWidow V3 game mode and polling controls.",
+            )
+        {
+            self.active_tab = Tab::Keyboard;
+        }
+        if self.tab_visible(Tab::Mic)
+            && nav_item(
+                ui,
+                theme,
+                self.active_tab == Tab::Mic,
+                ICON_MIC,
+                "Seiren V3 Mini",
+                "Open Seiren V3 Mini gain and mute controls.",
+            )
+        {
+            self.active_tab = Tab::Mic;
+        }
+        if self.tab_visible(Tab::Webcam)
+            && nav_item(
+                ui,
+                theme,
+                self.active_tab == Tab::Webcam,
+                ICON_VIDEOCAM,
+                "Kiyo X",
+                "Open Kiyo X camera controls and saved profiles.",
+            )
+        {
+            self.active_tab = Tab::Webcam;
+        }
+        if self.tab_visible(Tab::Chroma)
+            && nav_item(
+                ui,
+                theme,
+                self.active_tab == Tab::Chroma,
+                ICON_PALETTE,
+                "Chroma RGB",
+                "Open optional Chroma lighting controls.",
+            )
+        {
+            self.active_tab = Tab::Chroma;
+        }
+        if nav_item(
+            ui,
+            theme,
+            self.active_tab == Tab::Settings,
+            ICON_SETTINGS,
+            "Settings",
+            "Open startup, tray, appearance, and backup settings.",
+        ) {
+            self.active_tab = Tab::Settings;
+        }
+        if nav_item(
+            ui,
+            theme,
+            self.active_tab == Tab::About,
+            ICON_INFO,
+            "About",
+            "Open version, repository, license, and library details.",
+        ) {
+            self.active_tab = Tab::About;
+        }
+        if self.active_tab != prev_tab && self.active_tab == Tab::Webcam {
+            // Reuse the camera already opened at startup. Opening it again here
+            // is what made a tab click freeze the window.
+            if self.status.kiyo_x || self.kiyo_x.found {
+                self.refresh_camera();
+            } else {
+                self.sync_preview_camera();
+            }
+        }
+    }
+
+    fn draw_sidebar_status(&self, ui: &mut egui::Ui, theme: Theme) {
+        if self.show_missing(self.status.blackwidow) {
+            status_row(ui, theme, ICON_KEYBOARD, "BlackWidow V3", self.status.blackwidow);
+        }
+        if self.status.leviathan {
+            status_row(ui, theme, ICON_SPEAKER, "Leviathan V2 X", true);
+        }
+        if self.show_missing(self.status.kraken) {
+            status_row(ui, theme, ICON_HEADPHONES, "Kraken Ultimate", self.status.kraken);
+        }
+        if self.show_missing(self.status.seiren_v3_mini) {
+            status_row(ui, theme, ICON_MIC, "Seiren V3 Mini", self.status.seiren_v3_mini);
+        }
+        if self.show_missing(self.status.kiyo_x) {
+            status_row(ui, theme, ICON_VIDEOCAM, "Kiyo X", self.status.kiyo_x);
+        }
+        if self.show_missing(self.status.base_station_v2) {
+            status_row(
+                ui,
+                theme,
+                ICON_RADIO,
+                "Base Station V2",
+                self.status.base_station_v2,
+            );
+        }
+        if !self.status.any() && !self.preview_active() {
+            ui.label(
+                egui::RichText::new("No Razer devices found")
+                    .size(12.0)
+                    .color(theme.muted),
+            );
+        }
+    }
+
+    fn draw_sidebar_status_bottom_up(&self, ui: &mut egui::Ui, theme: Theme) {
+        if self.show_missing(self.status.base_station_v2) {
+            status_row(
+                ui,
+                theme,
+                ICON_RADIO,
+                "Base Station V2",
+                self.status.base_station_v2,
+            );
+        }
+        if self.show_missing(self.status.kiyo_x) {
+            status_row(ui, theme, ICON_VIDEOCAM, "Kiyo X", self.status.kiyo_x);
+        }
+        if self.show_missing(self.status.seiren_v3_mini) {
+            status_row(ui, theme, ICON_MIC, "Seiren V3 Mini", self.status.seiren_v3_mini);
+        }
+        if self.show_missing(self.status.kraken) {
+            status_row(ui, theme, ICON_HEADPHONES, "Kraken Ultimate", self.status.kraken);
+        }
+        if self.status.leviathan {
+            status_row(ui, theme, ICON_SPEAKER, "Leviathan V2 X", true);
+        }
+        if self.show_missing(self.status.blackwidow) {
+            status_row(ui, theme, ICON_KEYBOARD, "BlackWidow V3", self.status.blackwidow);
+        }
+        if !self.status.any() && !self.preview_active() {
+            ui.label(
+                egui::RichText::new("No Razer devices found")
+                    .size(12.0)
+                    .color(theme.muted),
+            );
+        }
+    }
+
     fn ui_keyboard(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
         if !self.status.blackwidow {
@@ -1897,9 +2207,9 @@ impl RazerControlApp {
                     0x00,
                     &[0x01, 0x08, state],
                 );
-                game_mode_hook::sync_hook(self.game_mode, self.disable_alt_tab, self.disable_alt_f4);
-                self.save_cfg();
             }
+            game_mode_hook::sync_hook(self.game_mode, self.disable_alt_tab, self.disable_alt_f4);
+            self.save_cfg();
         }
 
         ui.indent("game_mode_opts", |ui| {
@@ -1912,18 +2222,16 @@ impl RazerControlApp {
                     "Disable Alt + Tab",
                     "Block Alt+Tab while Game Mode is on.",
                 ) {
-                    if self.status.blackwidow {
-                        game_mode_hook::sync_hook(
-                            self.game_mode,
-                            self.disable_alt_tab,
-                            self.disable_alt_f4,
-                        );
-                        self.add_log(format!(
-                            "Game Mode Alt+Tab block {}",
-                            if self.disable_alt_tab { "ON" } else { "OFF" }
-                        ));
-                        self.save_cfg();
-                    }
+                    game_mode_hook::sync_hook(
+                        self.game_mode,
+                        self.disable_alt_tab,
+                        self.disable_alt_f4,
+                    );
+                    self.add_log(format!(
+                        "Game Mode Alt+Tab block {}",
+                        if self.disable_alt_tab { "ON" } else { "OFF" }
+                    ));
+                    self.save_cfg();
                 }
                 if check_item(
                     ui,
@@ -1933,18 +2241,16 @@ impl RazerControlApp {
                     "Disable Alt + F4",
                     "Block Alt+F4 while Game Mode is on.",
                 ) {
-                    if self.status.blackwidow {
-                        game_mode_hook::sync_hook(
-                            self.game_mode,
-                            self.disable_alt_tab,
-                            self.disable_alt_f4,
-                        );
-                        self.add_log(format!(
-                            "Game Mode Alt+F4 block {}",
-                            if self.disable_alt_f4 { "ON" } else { "OFF" }
-                        ));
-                        self.save_cfg();
-                    }
+                    game_mode_hook::sync_hook(
+                        self.game_mode,
+                        self.disable_alt_tab,
+                        self.disable_alt_f4,
+                    );
+                    self.add_log(format!(
+                        "Game Mode Alt+F4 block {}",
+                        if self.disable_alt_f4 { "ON" } else { "OFF" }
+                    ));
+                    self.save_cfg();
                 }
             });
         });
@@ -2135,31 +2441,29 @@ impl RazerControlApp {
                 let mut link = self.eq_link_nearby;
                 let mut link_changed = false;
                 let mut reset_flat = false;
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        if check_item(
-                            ui,
-                            theme,
-                            &mut link,
-                            ICON_GRAPHIC_EQ,
-                            "Move nearby sliders together",
-                            "When this is on, dragging one band also moves the bands next to it.",
-                        ) {
-                            link_changed = true;
-                        }
-                        ui.add_space(8.0);
-                        if small_secondary_button(
-                            ui,
-                            theme,
-                            ICON_RESTART_ALT,
-                            "Reset Flat (0 dB)",
-                            "Set every custom equalizer band back to 0 dB.",
-                        )
-                        .clicked()
-                        {
-                            reset_flat = true;
-                        }
-                    });
+                ui.horizontal_wrapped(|ui| {
+                    if check_item(
+                        ui,
+                        theme,
+                        &mut link,
+                        ICON_GRAPHIC_EQ,
+                        "Move nearby sliders together",
+                        "When this is on, dragging one band also moves the bands next to it.",
+                    ) {
+                        link_changed = true;
+                    }
+                    ui.add_space(8.0);
+                    if small_secondary_button(
+                        ui,
+                        theme,
+                        ICON_RESTART_ALT,
+                        "Reset Flat (0 dB)",
+                        "Set every custom equalizer band back to 0 dB.",
+                    )
+                    .clicked()
+                    {
+                        reset_flat = true;
+                    }
                 });
                 if link_changed {
                     self.eq_link_nearby = link;
@@ -2174,7 +2478,7 @@ impl RazerControlApp {
 
                 ui.add_space(10.0);
                 field_label(ui, theme, ICON_SAVE_AS, "Custom Presets");
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let name_edit = text_field(
                         ui,
                         &mut self.new_eq_preset_name,
@@ -2247,7 +2551,7 @@ impl RazerControlApp {
         field_label(ui, theme, ICON_TIMER, "Idle Timeout (min, 0 = Never)");
         let mut idle_changed = false;
         let mut idle_commit = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let idle = slider(
                 ui,
                 theme,
@@ -2445,7 +2749,7 @@ impl RazerControlApp {
                 )
                 .clicked()
                 {
-                    self.refresh_camera();
+                    self.rescan_camera();
                 }
             });
             return;
@@ -2463,55 +2767,56 @@ impl RazerControlApp {
 
         card(ui, theme, ICON_PHOTO_CAMERA, "Camera", |ui| {
 
-        ui.horizontal(|ui| {
-            ui.label(format!("Device: {}", self.kiyo_x.device_name));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if secondary_button(
-                    ui,
-                    theme,
-                    ICON_RESTART_ALT,
-                    "Reset to Defaults",
-                    "Restore the Kiyo X hardware camera defaults.",
-                )
-                .clicked()
-                {
-                    if self.kiyo_x.found {
-                        let mut props = self.kiyo_x.props.clone();
-                        match win_camera::reset_kiyo_x_defaults(&mut props) {
-                            Ok(_) => {
-                                self.kiyo_x.props = props;
-                                self.add_log("Reset Kiyo X settings to hardware defaults.".to_string());
-                            }
-                            Err(e) => self.add_log(format!("Kiyo X reset error: {e}")),
+        ui.add(
+            egui::Label::new(format!("Device: {}", self.kiyo_x.device_name)).wrap(),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if secondary_button(
+                ui,
+                theme,
+                ICON_REFRESH,
+                "Refresh from Camera",
+                "Read the current Kiyo X settings from the camera.",
+            )
+            .clicked()
+            {
+                self.rescan_camera();
+                if self.kiyo_x.found {
+                    self.add_log("Refreshed Kiyo X settings from hardware.".to_string());
+                }
+            }
+            if secondary_button(
+                ui,
+                theme,
+                ICON_RESTART_ALT,
+                "Reset to Defaults",
+                "Restore the Kiyo X hardware camera defaults.",
+            )
+            .clicked()
+            {
+                if self.kiyo_x.found {
+                    let mut props = self.kiyo_x.props.clone();
+                    match win_camera::reset_kiyo_x_defaults(&mut props) {
+                        Ok(_) => {
+                            self.kiyo_x.props = props;
+                            self.add_log("Reset Kiyo X settings to hardware defaults.".to_string());
                         }
-                    } else {
-                        for prop in &mut self.kiyo_x.props {
-                            prop.value = prop.default;
-                            prop.is_auto = prop.supports_auto;
-                        }
+                        Err(e) => self.add_log(format!("Kiyo X reset error: {e}")),
+                    }
+                } else {
+                    for prop in &mut self.kiyo_x.props {
+                        prop.value = prop.default;
+                        prop.is_auto = prop.supports_auto;
                     }
                 }
-                if secondary_button(
-                    ui,
-                    theme,
-                    ICON_REFRESH,
-                    "Refresh from Camera",
-                    "Read the current Kiyo X settings from the camera.",
-                )
-                .clicked()
-                {
-                    self.refresh_camera();
-                    if self.kiyo_x.found {
-                        self.add_log("Refreshed Kiyo X settings from hardware.".to_string());
-                    }
-                }
-            });
+            }
         });
 
         ui.add_space(6.0);
         inset_group(ui, theme, |ui| {
             field_label(ui, theme, ICON_SAVE_AS, "Quick Camera Profiles");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 text_field(
                     ui,
                     &mut self.new_kiyo_preset_name,
@@ -2609,46 +2914,56 @@ impl RazerControlApp {
         ui.add_space(6.0);
         let mut changed_idx: Option<usize> = None;
 
-        egui::Grid::new("kiyo_x_props_grid")
-            .num_columns(3)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                for (idx, prop) in self.kiyo_x.props.iter_mut().enumerate() {
-                    ui.label(prop.label);
-
-                    let slider_resp = ui
-                        .add_enabled_ui(!prop.is_auto, |ui| {
-                            slider(
-                                ui,
-                                theme,
-                                &mut prop.value,
-                                prop.min..=prop.max,
-                                180.0,
-                                &format!("Adjust {}.", prop.label),
-                            )
-                        })
-                        .inner;
-                    if slider_resp.changed() {
-                        changed_idx = Some(idx);
-                    }
-
-                    if prop.supports_auto {
-                        if check_item(
-                            ui,
-                            theme,
-                            &mut prop.is_auto,
-                            ICON_AUTORENEW,
-                            "Auto",
-                            &format!("Let the camera choose {} automatically.", prop.label),
-                        ) {
-                            changed_idx = Some(idx);
-                        }
-                    } else {
-                        ui.label("");
-                    }
-                    ui.end_row();
+        let stacked_props = ui.available_width() < 460.0;
+        let draw_prop = |ui: &mut egui::Ui, prop: &mut win_camera::CameraPropState, idx: usize, changed_idx: &mut Option<usize>| {
+            ui.label(prop.label);
+            let slider_resp = ui
+                .add_enabled_ui(!prop.is_auto, |ui| {
+                    slider(
+                        ui,
+                        theme,
+                        &mut prop.value,
+                        prop.min..=prop.max,
+                        180.0,
+                        &format!("Adjust {}.", prop.label),
+                    )
+                })
+                .inner;
+            if slider_resp.changed() {
+                *changed_idx = Some(idx);
+            }
+            if prop.supports_auto {
+                if check_item(
+                    ui,
+                    theme,
+                    &mut prop.is_auto,
+                    ICON_AUTORENEW,
+                    "Auto",
+                    &format!("Let the camera choose {} automatically.", prop.label),
+                ) {
+                    *changed_idx = Some(idx);
                 }
-            });
+            } else if !stacked_props {
+                ui.label("");
+            }
+        };
+        if stacked_props {
+            for (idx, prop) in self.kiyo_x.props.iter_mut().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    draw_prop(ui, prop, idx, &mut changed_idx);
+                });
+            }
+        } else {
+            egui::Grid::new("kiyo_x_props_grid")
+                .num_columns(3)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    for (idx, prop) in self.kiyo_x.props.iter_mut().enumerate() {
+                        draw_prop(ui, prop, idx, &mut changed_idx);
+                        ui.end_row();
+                    }
+                });
+        }
 
         if let Some(idx) = changed_idx {
             if self.kiyo_x.found {
@@ -2881,23 +3196,14 @@ impl RazerControlApp {
                         ChromaTarget::Kraken,
                         ChromaTarget::BaseStationV2,
                     ] {
-                        if self.chroma_target_visible(t) {
+                        if self.chroma_target_visible(t) || self.chroma_target == t {
                             ui.selectable_value(&mut self.chroma_target, t, t.label());
                         }
                     }
                 },
             );
             if self.chroma_target != previous_target {
-                let connected = match self.chroma_target {
-                    ChromaTarget::All => self.status.chroma_any(),
-                    ChromaTarget::BlackWidow => self.status.blackwidow,
-                    ChromaTarget::Leviathan => self.status.leviathan,
-                    ChromaTarget::Kraken => self.status.kraken,
-                    ChromaTarget::BaseStationV2 => self.status.base_station_v2,
-                };
-                if connected {
-                    self.save_cfg();
-                }
+                self.save_cfg();
                 self.apply_current_chroma();
             }
             if self.preview_active()
@@ -2917,7 +3223,7 @@ impl RazerControlApp {
             }
 
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 icon(ui, ICON_BRIGHTNESS_6, 16.0, theme.muted);
                 ui.label(egui::RichText::new("Brightness").size(13.0).color(theme.muted));
                 let brightness = slider(
@@ -2939,7 +3245,7 @@ impl RazerControlApp {
             });
 
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let previous_effect = self.chroma_effect;
                 combo_box(
                     ui,
@@ -2978,7 +3284,7 @@ impl RazerControlApp {
 
             match self.chroma_effect {
                 ChromaEffect::Static | ChromaEffect::Breathing | ChromaEffect::Reactive => {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         field_label(ui, theme, ICON_COLORIZE, "Color");
                         let color_resp = ui.color_edit_button_srgb(&mut self.chroma_color);
                         tip(color_resp.clone(), "Pick the Chroma effect color.");
@@ -3002,7 +3308,7 @@ impl RazerControlApp {
                     }
                 }
                 ChromaEffect::Wave => {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         field_label(ui, theme, ICON_WAVES, "Direction");
                         let previous_dir = self.chroma_wave_right;
                         if choice_button(
@@ -3047,19 +3353,256 @@ impl RazerControlApp {
     }
 
     fn system_info_text(&self) -> String {
-        format!(
-            "RazerControl {}\nWindows\nConfig: {}",
+        let mut lines = Vec::new();
+        lines.push(format!(
+            "RazerControl {} ({})",
             env!("CARGO_PKG_VERSION"),
+            if cfg!(debug_assertions) {
+                "debug"
+            } else {
+                "release"
+            }
+        ));
+        lines.push(format!("Commit: {}", self.about_commit_full));
+        lines.push(format!("Windows: {}", windows_os_line()));
+        lines.push(format!(
+            "Executable: {}",
+            std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "unknown".to_string())
+        ));
+        lines.push(format!(
+            "Config: {}",
             config::config_path()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "unknown".to_string())
-        )
+        ));
+
+        lines.push(String::new());
+        lines.push("App".to_string());
+        lines.push(format!("  Start with Windows: {}", on_off(self.autostart)));
+        lines.push(format!("  Close to tray: {}", on_off(self.close_to_tray)));
+        lines.push(format!("  Theme: {}", self.theme_mode));
+        lines.push(format!(
+            "  Color: {}{}",
+            self.color_mode,
+            if self.color_mode == "custom" {
+                format!(
+                    " #{:02X}{:02X}{:02X}",
+                    self.custom_accent[0], self.custom_accent[1], self.custom_accent[2]
+                )
+            } else {
+                String::new()
+            }
+        ));
+        if cfg!(debug_assertions) {
+            lines.push(format!(
+                "  Missing device preview: {}",
+                on_off(self.preview_missing_devices)
+            ));
+        }
+
+        lines.push(String::new());
+        lines.push("Devices".to_string());
+        lines.push(format!(
+            "  BlackWidow V3 (1532:024E): {}",
+            found_label(self.status.blackwidow)
+        ));
+        lines.push(format!(
+            "  Leviathan V2 X (1532:054A): {}",
+            found_label(self.status.leviathan)
+        ));
+        lines.push(format!(
+            "  Kraken Ultimate (1532:0527): {}",
+            found_label(self.status.kraken)
+        ));
+        lines.push(format!(
+            "  Seiren V3 Mini (1532:056A): {}",
+            found_label(self.status.seiren_v3_mini)
+        ));
+        lines.push(format!(
+            "  Kiyo X (1532:0E06): {}",
+            found_label(self.status.kiyo_x)
+        ));
+        lines.push(format!(
+            "  Base Station V2 Chroma (1532:0F20): {}",
+            found_label(self.status.base_station_v2)
+        ));
+
+        lines.push(String::new());
+        lines.push("HID".to_string());
+        lines.extend(razer_hid_lines());
+
+        lines.push(String::new());
+        lines.push("Keyboard".to_string());
+        lines.push(format!("  Game Mode: {}", on_off(self.game_mode)));
+        lines.push(format!("  Block Alt+Tab: {}", on_off(self.disable_alt_tab)));
+        lines.push(format!("  Block Alt+F4: {}", on_off(self.disable_alt_f4)));
+        lines.push(format!("  Polling: {}", polling_label(self.polling_rate)));
+
+        lines.push(String::new());
+        lines.push("Audio".to_string());
+        lines.push(format!(
+            "  Default playback: {}",
+            self.default_playback_name.as_deref().unwrap_or("unknown")
+        ));
+        lines.push(audio_endpoint_line("Leviathan V2 X playback", &self.leviathan_audio));
+        lines.push(audio_endpoint_line("Kraken Ultimate playback", &self.kraken_out_audio));
+        lines.push(audio_endpoint_line("Kraken Ultimate mic", &self.kraken_mic_audio));
+        lines.push(audio_endpoint_line(
+            "Base Station V2 playback",
+            &self.base_station_audio,
+        ));
+        lines.push(audio_endpoint_line("Seiren V3 Mini capture", &self.seiren_audio));
+        lines.push(format!("  EQ: {}", eq_label(self.eq_preset)));
+        if self.eq_preset == EqPreset::Custom {
+            let bands: Vec<String> = EQ_BAND_LABELS
+                .iter()
+                .zip(self.custom_eq_db.iter())
+                .map(|(label, db)| format!("{label} {db} dB"))
+                .collect();
+            lines.push(format!("  Custom EQ: {}", bands.join(", ")));
+        }
+        lines.push(format!("  Idle timeout: {} min", self.soundbar_idle_mins));
+        lines.push(format!(
+            "  Power saving: {}",
+            on_off(self.soundbar_power_saving)
+        ));
+
+        lines.push(String::new());
+        lines.push("Camera".to_string());
+        if self.kiyo_x.found {
+            let name = if self.kiyo_x.device_name.is_empty() {
+                "Razer Kiyo X"
+            } else {
+                self.kiyo_x.device_name.as_str()
+            };
+            lines.push(format!("  Kiyo X: found as {name}"));
+            for prop in &self.kiyo_x.props {
+                let mode = if prop.is_auto { "auto" } else { "manual" };
+                lines.push(format!("    {}: {} ({})", prop.label, prop.value, mode));
+            }
+        } else {
+            lines.push("  Kiyo X: not found".to_string());
+        }
+
+        lines.push(String::new());
+        lines.push("Chroma".to_string());
+        lines.push(format!("  Enabled: {}", on_off(self.chroma_enabled)));
+        lines.push(format!("  Target: {}", self.chroma_target.label()));
+        lines.push(format!(
+            "  Effect: {}",
+            chroma_effect_label(self.chroma_effect)
+        ));
+        lines.push(format!(
+            "  Color: #{:02X}{:02X}{:02X}",
+            self.chroma_color[0], self.chroma_color[1], self.chroma_color[2]
+        ));
+        lines.push(format!("  Brightness: {}%", self.chroma_brightness));
+        lines.push(format!(
+            "  Wave direction: {}",
+            if self.chroma_wave_right {
+                "right"
+            } else {
+                "left"
+            }
+        ));
+
+        lines.push(String::new());
+        lines.push("Recent log".to_string());
+        if self.log.is_empty() {
+            lines.push("  (empty)".to_string());
+        } else {
+            let start = self.log.len().saturating_sub(20);
+            for entry in &self.log[start..] {
+                lines.push(format!("  {entry}"));
+            }
+        }
+
+        lines.join("\n")
     }
 
     fn ui_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let theme = self.theme;
-        equal_height_row(ui, "settings_cards", |cols, min_height| {
-            let left = card_height(&mut cols[0], theme, ICON_SETTINGS, "App Settings", min_height, |ui| {
+        responsive_card_pair_min(ui, "settings_cards", 320.0, |col, left_card, min_height| {
+            if !left_card {
+                return card_height(col, theme, ICON_DESKTOP_WINDOWS, "Appearance", min_height, |ui| {
+                    field_label(ui, theme, ICON_DESKTOP_WINDOWS, "Theme");
+                    ui.horizontal_wrapped(|ui| {
+                        if choice_button(
+                            ui,
+                            theme,
+                            self.theme_mode == "light",
+                            "Light",
+                            "Use the light theme.",
+                        ) {
+                            self.theme_mode = "light".to_string();
+                            self.apply_appearance(ctx);
+                        }
+                        if choice_button(
+                            ui,
+                            theme,
+                            self.theme_mode == "dark",
+                            "Dark",
+                            "Use the dark theme.",
+                        ) {
+                            self.theme_mode = "dark".to_string();
+                            self.apply_appearance(ctx);
+                        }
+                        if choice_button(
+                            ui,
+                            theme,
+                            self.theme_mode == "system",
+                            "System",
+                            "Follow the Windows light or dark setting.",
+                        ) {
+                            self.theme_mode = "system".to_string();
+                            self.apply_appearance(ctx);
+                        }
+                    });
+                    ui.add_space(8.0);
+                    field_label(ui, theme, ICON_VISIBILITY, "Color");
+                    ui.horizontal_wrapped(|ui| {
+                        if choice_button(
+                            ui,
+                            theme,
+                            self.color_mode == "system",
+                            "System",
+                            "Use the Windows accent color.",
+                        ) {
+                            self.color_mode = "system".to_string();
+                            self.apply_appearance(ctx);
+                        }
+                        if choice_button(
+                            ui,
+                            theme,
+                            self.color_mode == "custom",
+                            "Custom",
+                            "Pick a custom accent color.",
+                        ) {
+                            self.color_mode = "custom".to_string();
+                            self.apply_appearance(ctx);
+                        }
+                    });
+                    if self.color_mode == "custom" {
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            field_label(ui, theme, ICON_COLORIZE, "Custom color");
+                            let color_resp = ui.color_edit_button_srgb(&mut self.custom_accent);
+                            tip(color_resp.clone(), "Pick the custom accent color.");
+                            if color_resp.changed() {
+                                self.apply_appearance(ctx);
+                            }
+                            ui.label(
+                                egui::RichText::new(theme::accent_hex(self.custom_accent))
+                                    .size(13.0)
+                                    .color(theme.muted),
+                            );
+                        });
+                    }
+                });
+            }
+            card_height(col, theme, ICON_SETTINGS, "App Settings", min_height, |ui| {
                 if check_item(
                     ui,
                     theme,
@@ -3107,7 +3650,7 @@ impl RazerControlApp {
                         let previous_target = self.chroma_target;
                         self.sync_preview_camera();
                         self.ensure_visible_tab();
-                        if self.chroma_enabled && self.chroma_target != previous_target {
+                                        if self.chroma_enabled && self.chroma_target != previous_target {
                             self.apply_current_chroma();
                         }
                         self.save_cfg();
@@ -3117,83 +3660,7 @@ impl RazerControlApp {
                         ));
                     }
                 }
-            });
-            let right = card_height(&mut cols[1], theme, ICON_DESKTOP_WINDOWS, "Appearance", min_height, |ui| {
-                field_label(ui, theme, ICON_DESKTOP_WINDOWS, "Theme");
-                ui.horizontal(|ui| {
-                    if choice_button(
-                        ui,
-                        theme,
-                        self.theme_mode == "light",
-                        "Light",
-                        "Use the light theme.",
-                    ) {
-                        self.theme_mode = "light".to_string();
-                        self.apply_appearance(ctx);
-                    }
-                    if choice_button(
-                        ui,
-                        theme,
-                        self.theme_mode == "dark",
-                        "Dark",
-                        "Use the dark theme.",
-                    ) {
-                        self.theme_mode = "dark".to_string();
-                        self.apply_appearance(ctx);
-                    }
-                    if choice_button(
-                        ui,
-                        theme,
-                        self.theme_mode == "system",
-                        "System",
-                        "Follow the Windows light or dark setting.",
-                    ) {
-                        self.theme_mode = "system".to_string();
-                        self.apply_appearance(ctx);
-                    }
-                });
-                ui.add_space(8.0);
-                field_label(ui, theme, ICON_VISIBILITY, "Color");
-                ui.horizontal(|ui| {
-                    if choice_button(
-                        ui,
-                        theme,
-                        self.color_mode == "system",
-                        "System",
-                        "Use the Windows accent color.",
-                    ) {
-                        self.color_mode = "system".to_string();
-                        self.apply_appearance(ctx);
-                    }
-                    if choice_button(
-                        ui,
-                        theme,
-                        self.color_mode == "custom",
-                        "Custom",
-                        "Pick a custom accent color.",
-                    ) {
-                        self.color_mode = "custom".to_string();
-                        self.apply_appearance(ctx);
-                    }
-                });
-                if self.color_mode == "custom" {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        field_label(ui, theme, ICON_COLORIZE, "Custom color");
-                        let color_resp = ui.color_edit_button_srgb(&mut self.custom_accent);
-                        tip(color_resp.clone(), "Pick the custom accent color.");
-                        if color_resp.changed() {
-                            self.apply_appearance(ctx);
-                        }
-                        ui.label(
-                            egui::RichText::new(theme::accent_hex(self.custom_accent))
-                                .size(13.0)
-                                .color(theme.muted),
-                        );
-                    });
-                }
-            });
-            (left, right)
+            })
         });
 
         card_gap(ui);
@@ -3204,7 +3671,7 @@ impl RazerControlApp {
                 "Back up your RazerControl settings so a fresh Windows install can restore them.",
             );
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if secondary_button(
                     ui,
                     theme,
@@ -3250,10 +3717,7 @@ impl RazerControlApp {
                                 serde_json::from_slice::<AppConfig>(&bytes).map_err(|e| e.to_string())
                             }) {
                             Ok(mut cfg) => {
-                                config::clamp_eq_bands(&mut cfg.custom_eq_db);
-                                for preset in &mut cfg.eq_custom_presets {
-                                    config::clamp_eq_bands(&mut preset.bands);
-                                }
+                                config::normalize_config(&mut cfg);
                                 config::save_config(&cfg);
                                 self.game_mode = cfg.game_mode;
                                 self.disable_alt_tab = cfg.disable_alt_tab;
@@ -4132,6 +4596,10 @@ fn github_get(url: &str) -> Result<String, String> {
     let output = Command::new("curl.exe")
         .args([
             "-fsSL",
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            "12",
             "-H",
             "Accept: application/vnd.github+json",
             "-H",
@@ -4150,6 +4618,10 @@ fn github_get_bytes(url: &str) -> Result<Vec<u8>, String> {
     let output = Command::new("curl.exe")
         .args([
             "-fsSL",
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            "12",
             "-H",
             "User-Agent: RazerControl",
             url,
@@ -4189,6 +4661,10 @@ fn fetch_latest_release() -> Result<Option<(String, String)>, String> {
     let output = Command::new("curl.exe")
         .args([
             "-sSL",
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            "12",
             "-o",
             "-",
             "-w",
@@ -4340,13 +4816,27 @@ fn about_lib_row(
     clicked
 }
 
-fn main() -> eframe::Result<()> {
-    let _single_instance_mutex = unsafe {
-        let handle = CreateMutexW(None, true, w!("Local\\RazerControlSingleInstanceMutex"));
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(tray_hwnd) =
-                FindWindowW(w!("RazerControlTrayClass"), w!("RazerControlTray"))
-            {
+fn claim_instance_mutex(name: PCWSTR) -> Result<HANDLE, bool> {
+    unsafe {
+        SetLastError(WIN32_ERROR(0));
+        match CreateMutexW(None, true, name) {
+            Ok(handle) if GetLastError() == ERROR_ALREADY_EXISTS => {
+                let _ = windows::Win32::Foundation::CloseHandle(handle);
+                Err(true)
+            }
+            Ok(handle) => Ok(handle),
+            Err(_) => Err(false),
+        }
+    }
+}
+
+fn activate_existing_instance() {
+    unsafe {
+        for (class_name, window_name) in [
+            (w!("RazerControlTrayClass"), w!("RazerControlTray")),
+            (w!("RazerFuncCtrlTrayClass"), w!("RazerFuncCtrlTray")),
+        ] {
+            if let Ok(tray_hwnd) = FindWindowW(class_name, window_name) {
                 if !tray_hwnd.0.is_null() {
                     let _ = PostMessageW(
                         tray_hwnd,
@@ -4354,22 +4844,46 @@ fn main() -> eframe::Result<()> {
                         WPARAM(tray::ID_TRAY_SHOW),
                         LPARAM(0),
                     );
-                    return Ok(());
+                    return;
                 }
             }
-            if let Ok(hwnd) = FindWindowW(
-                None,
-                w!("RazerControl"),
-            ) {
+        }
+        for title in [
+            w!("RazerControl"),
+            w!("Razer Functional Control (No RGB)"),
+            w!("Razer Functional Control"),
+        ] {
+            if let Ok(hwnd) = FindWindowW(None, title) {
                 if !hwnd.0.is_null() {
                     let _ = ShowWindow(hwnd, SW_SHOW);
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                     let _ = SetForegroundWindow(hwnd);
+                    return;
                 }
             }
+        }
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    // Keep both names so a renamed build and the older exe cannot run together.
+    let _instance_mutexes = {
+        let mut claimed = Vec::new();
+        let mut already_running = false;
+        for name in [
+            w!("Local\\RazerControlSingleInstanceMutex"),
+            w!("Local\\RazerFuncCtrlSingleInstanceMutex"),
+        ] {
+            match claim_instance_mutex(name) {
+                Ok(handle) => claimed.push(handle),
+                Err(_) => already_running = true,
+            }
+        }
+        if already_running {
+            activate_existing_instance();
             return Ok(());
         }
-        handle
+        claimed
     };
 
     std::panic::set_hook(Box::new(|info| {
